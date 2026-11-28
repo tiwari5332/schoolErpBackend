@@ -16,6 +16,32 @@ export class AuthRepository {
     return this.prisma.tenant.findUnique({ where: { id } });
   }
 
+  async listTenants(search?: string): Promise<Array<{ id: string; name: string }>> {
+    const where: any = {
+      status: {
+        not: 'ARCHIVED',
+      },
+    };
+
+    if (search && search.trim()) {
+      where.name = {
+        contains: search.trim(),
+        mode: 'insensitive',
+      };
+    }
+
+    return this.prisma.tenant.findMany({
+      where,
+      select: {
+        id: true,
+        name: true,
+      },
+      orderBy: {
+        name: 'asc',
+      },
+    });
+  }
+
   async findUserByIdentifier(identifier: string, tenantId?: string): Promise<UserWithRole | null> {
     const where: any = {
       OR: [{ email: identifier }, { phone: identifier }],
@@ -93,11 +119,17 @@ export class AuthRepository {
   }
 
   async getActiveSession(tenantId: string): Promise<any> {
-    return this.prisma.academicSession.findFirst({
+    const active = await this.prisma.saasAcademicSession.findFirst({
       where: {
-        schoolId: tenantId,
-        isCurrent: true,
+        tenantId,
+        isActive: true,
       },
+    });
+    if (active) return active;
+
+    return this.prisma.saasAcademicSession.findFirst({
+      where: { tenantId },
+      orderBy: { createdAt: 'desc' },
     });
   }
 

@@ -99,7 +99,7 @@ export class ExamsService {
   }
 
   async createExam(tenantId: string, dto: ExamCreateDto) {
-    const examId = this.idGen.generate('exm');
+    const examId = await this.idGen.nextId('EXM', tenantId);
 
     const exam = await this.prisma.saasExam.create({
       data: {
@@ -126,9 +126,10 @@ export class ExamsService {
         });
         if (subj) subjectName = subj.name;
 
+        const pprId = await this.idGen.nextId('PPR', tenantId);
         const paper = await this.prisma.saasExamPaper.create({
           data: {
-            id: this.idGen.generate('ppr'),
+            id: pprId,
             tenantId,
             examId,
             classId: p.classId,
@@ -218,9 +219,10 @@ export class ExamsService {
         });
         if (subj) subjectName = subj.name;
 
+        const pprId = await this.idGen.nextId('PPR', tenantId);
         await this.prisma.saasExamPaper.create({
           data: {
-            id: this.idGen.generate('ppr'),
+            id: pprId,
             tenantId,
             examId,
             classId: p.classId,
@@ -352,9 +354,10 @@ export class ExamsService {
           },
         });
       } else {
+        const mrkId = await this.idGen.nextId('MRK', tenantId);
         await this.prisma.saasExamMarks.create({
           data: {
-            id: this.idGen.generate('mrk'),
+            id: mrkId,
             tenantId,
             examId,
             paperId,
@@ -616,17 +619,17 @@ export class ExamsService {
   }
 
   async generateReportCardsPdf(tenantId: string, examId: string, dto: ReportCardPdfBulkDto) {
-    const count = Array.isArray(dto.studentIds) && dto.studentIds.length > 0 ? dto.studentIds.length : 35;
+    const count = Array.isArray(dto.studentIds) ? dto.studentIds.length : 0;
     return {
-      pdfUrl: `https://storage.edutrio.internal/${tenantId}/exams/${examId}/report-cards.pdf`,
+      pdfUrl: `/api/exams/${examId}/report-cards.pdf`,
       total: count,
     };
   }
 
   async generateAdmitCardsPdf(tenantId: string, examId: string, dto: AdmitCardsPdfDto) {
-    const count = Array.isArray(dto.studentIds) && dto.studentIds.length > 0 ? dto.studentIds.length : 35;
+    const count = Array.isArray(dto.studentIds) ? dto.studentIds.length : 0;
     return {
-      pdfUrl: `https://storage.edutrio.internal/${tenantId}/exams/${examId}/admit-cards.pdf`,
+      pdfUrl: `/api/exams/${examId}/admit-cards.pdf`,
       total: count,
     };
   }

@@ -16,6 +16,7 @@ describe('Phase B2: Academic Setup & Calendar Module Suite', () => {
   let mockSubjects: any[] = [];
   let mockGradeScales: any[] = [];
   let mockCalendarEvents: any[] = [];
+  let mockDepartments: any[] = [];
 
   const createMockPrisma = () => {
     return {
@@ -188,6 +189,62 @@ describe('Phase B2: Academic Setup & Calendar Module Suite', () => {
           mockCalendarEvents = mockCalendarEvents.filter((e) => e.id !== where.id);
         }),
       },
+      saasStaff: {
+        findFirst: vi.fn(async ({ where }: any) => {
+          if (where.id === 'stf_hod_01') {
+            return { id: 'stf_hod_01', fullName: 'Dr. Sharma', tenantId: where.tenantId };
+          }
+          return null;
+        }),
+      },
+      $queryRawUnsafe: vi.fn(async (query: string, ...params: any[]) => {
+        if (query.includes('FROM saas_departments')) {
+          if (query.includes('LOWER(name) = LOWER($2)')) {
+            const name = params[1];
+            const excludeId = params[2];
+            return mockDepartments.filter(
+              (d) =>
+                d.tenant_id === params[0] &&
+                d.name.toLowerCase() === name.toLowerCase() &&
+                (!excludeId || d.id !== excludeId),
+            );
+          }
+          if (query.includes('AND id = $2') || query.includes('AND d.id = $2')) {
+            return mockDepartments.filter((d) => d.tenant_id === params[0] && d.id === params[1]);
+          }
+          return mockDepartments.filter((d) => d.tenant_id === params[0]);
+        }
+        return [];
+      }),
+      $executeRawUnsafe: vi.fn(async (query: string, ...params: any[]) => {
+        if (query.includes('INSERT INTO saas_departments')) {
+          const [id, tenant_id, name, hod_id, status, created_at, updated_at] = params;
+          mockDepartments.push({
+            id,
+            tenant_id,
+            name,
+            hod_id,
+            status,
+            created_at,
+            updated_at,
+          });
+          return 1;
+        }
+        if (query.includes('UPDATE saas_departments')) {
+          const [name, hod_id, status, updated_at, tenant_id, id] = params;
+          const idx = mockDepartments.findIndex((d) => d.id === id && d.tenant_id === tenant_id);
+          if (idx !== -1) {
+            mockDepartments[idx] = { ...mockDepartments[idx], name, hod_id, status, updated_at };
+          }
+          return 1;
+        }
+        if (query.includes('DELETE FROM saas_departments')) {
+          const [tenant_id, id] = params;
+          mockDepartments = mockDepartments.filter((d) => !(d.id === id && d.tenant_id === tenant_id));
+          return 1;
+        }
+        return 0;
+      }),
       $transaction: vi.fn(async (cb: any) => cb(createMockPrisma())),
     } as any;
   };
@@ -199,6 +256,7 @@ describe('Phase B2: Academic Setup & Calendar Module Suite', () => {
     mockSubjects = [];
     mockGradeScales = [];
     mockCalendarEvents = [];
+    mockDepartments = [];
   });
 
   describe('Academic Sessions Management', () => {
@@ -447,6 +505,51 @@ describe('Phase B2: Academic Setup & Calendar Module Suite', () => {
       // Delete event
       await calendarService.deleteEvent(tenantId, evt.id);
       expect(mockCalendarEvents.length).toBe(1);
+    });
+  });
+
+  describe('Department Management', () => {
+    it('should create, list, update and delete a department', async () => {
+      const mockPrisma = createMockPrisma();
+      const academicService = new AcademicService(mockPrisma, idGen);
+
+      // 1. Create Department
+      const created = await academicService.createDepartment(tenantId, {
+        name: 'Science & Technology',
+        hodId: 'stf_hod_01',
+        status: 'ACTIVE',
+      });
+      expect(created.id).toBeDefined();
+      expect(created.name).toBe('Science & Technology');
+      expect(created.hodId).toBe('stf_hod_01');
+      expect(created.hodName).toBe('Dr. Sharma');
+      expect(created.status).toBe('ACTIVE');
+
+      // 2. Reject duplicate department name
+      await expect(
+        academicService.createDepartment(tenantId, {
+          name: 'Science & Technology',
+        }),
+      ).rejects.toThrow(DomainError);
+
+      // 3. List departments
+      const list = await academicService.getDepartments(tenantId);
+      expect(list.items.length).toBe(1);
+      expect(list.items[0].name).toBe('Science & Technology');
+
+      // 4. Update department
+      const updated = await academicService.updateDepartment(tenantId, created.id, {
+        name: 'Science',
+        status: 'ACTIVE',
+      });
+      expect(updated.name).toBe('Science');
+
+      // 5. Delete department
+      const del = await academicService.deleteDepartment(tenantId, created.id);
+      expect(del.success).toBe(true);
+
+      const afterDelete = await academicService.getDepartments(tenantId);
+      expect(afterDelete.items.length).toBe(0);
     });
   });
 });

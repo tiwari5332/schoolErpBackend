@@ -51,9 +51,27 @@ export class CalendarController {
     return this.calendarService.getEvents(user.tenantId, queryDto);
   }
 
+  @Get('/events')
+  async getEventsAlias(
+    @CurrentUser() user: CurrentUserPayload,
+    @Query() query: unknown,
+  ) {
+    const queryDto = validate<CalendarEventsQueryDto>(CalendarEventsQuerySchema, query);
+    return this.calendarService.getEvents(user.tenantId, queryDto);
+  }
+
   @Endpoint('CALENDAR_UPCOMING')
   @Get('/calendar/upcoming')
   async getUpcoming(
+    @CurrentUser() user: CurrentUserPayload,
+    @Query() query: unknown,
+  ) {
+    const queryDto = validate<CalendarUpcomingQueryDto>(CalendarUpcomingQuerySchema, query);
+    return this.calendarService.getUpcoming(user.tenantId, queryDto);
+  }
+
+  @Get('/events/upcoming')
+  async getEventsUpcomingAlias(
     @CurrentUser() user: CurrentUserPayload,
     @Query() query: unknown,
   ) {

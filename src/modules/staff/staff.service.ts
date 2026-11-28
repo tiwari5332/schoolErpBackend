@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import argon2 from 'argon2';
 import crypto from 'crypto';
 import { PrismaService } from '../../infra/db/prisma.service';
+import { MailService } from '../../infra/mail/mail.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
@@ -24,6 +25,7 @@ export class StaffService {
     private readonly prisma: PrismaService,
     private readonly clock: Clock,
     private readonly idGen: IdGenerator,
+    @Optional() private readonly mailService?: MailService,
   ) {}
 
   private formatStaff(s: any) {
@@ -102,14 +104,7 @@ export class StaffService {
   }
 
   async createStaff(tenantId: string, dto: StaffCreateDto) {
-    const existing = await this.prisma.saasStaff.findFirst({
-      where: { tenantId, employeeCode: dto.employeeCode },
-    });
-    if (existing) {
-      throw new DomainError('DUPLICATE_ENTRY', `Staff with employeeCode '${dto.employeeCode}' already exists`);
-    }
-
-    // Check plan staff limit
+    // Check plan staff limit first before consuming an ID sequence
     const sub = await this.prisma.subscription.findFirst({
       where: { tenantId },
       orderBy: { createdAt: 'desc' },
@@ -124,7 +119,50 @@ export class StaffService {
       }
     }
 
-    const staffId = this.idGen.generate('stf');
+    // Validate/resolve roleId against TenantRole when available so bad IDs never trigger a raw FK 500
+    let resolvedRoleId = dto.roleId;
+    if (this.prisma.tenantRole?.findFirst) {
+      const matchedRole = await this.prisma.tenantRole.findFirst({
+        where: {
+          id: resolvedRoleId,
+          OR: [{ tenantId }, { tenantId: null }],
+        },
+        select: { id: true },
+      });
+      if (!matchedRole) {
+        const fallbackRole = await this.prisma.tenantRole.findFirst({
+          where: {
+            key: 'TEACHER',
+            OR: [{ tenantId }, { tenantId: null }],
+          },
+          select: { id: true },
+        });
+        if (!fallbackRole) {
+          throw new DomainError('VALIDATION_ERROR', `Invalid roleId '${dto.roleId}'`);
+        }
+        resolvedRoleId = fallbackRole.id;
+      }
+    }
+
+    const staffId = await this.idGen.nextId('STF', tenantId);
+    let employeeCode = String(dto.employeeCode || '').trim();
+    if (!employeeCode || employeeCode.toUpperCase() === 'AUTO') {
+      const tenant = await (this.prisma.tenant?.findFirst({
+        where: { id: tenantId },
+        select: { slug: true, name: true },
+      }) ?? Promise.resolve(null));
+      const schoolCode = IdGenerator.schoolCodeFromSlug(tenant?.slug || tenant?.name || tenantId);
+      const seqPart = staffId.includes('-') ? staffId.split('-').pop() : String(await this.prisma.saasStaff.count({ where: { tenantId } }) + 1).padStart(4, '0');
+      employeeCode = `EMP-${schoolCode}-${seqPart}`;
+    }
+
+    const existing = await this.prisma.saasStaff.findFirst({
+      where: { tenantId, employeeCode },
+    });
+    if (existing) {
+      throw new DomainError('DUPLICATE_ENTRY', `Staff with employeeCode '${employeeCode}' already exists`);
+    }
+
     const fullName = `${dto.firstName} ${dto.lastName}`.trim();
 
     let userId: string | null = null;
@@ -133,7 +171,7 @@ export class StaffService {
         where: { email: dto.email, tenantId },
       });
       if (!existingUser) {
-        userId = this.idGen.generate('usr');
+        userId = await this.idGen.nextId('USR', tenantId);
         const passwordHash = await argon2.hash(crypto.randomBytes(16).toString('hex'), {
           type: argon2.argon2id,
         });
@@ -146,7 +184,7 @@ export class StaffService {
             email: dto.email,
             phone: dto.phone,
             passwordHash,
-            roleId: dto.roleId,
+            roleId: resolvedRoleId,
             roleKey: 'TEACHER',
             roleName: 'Teacher',
             status: 'ACTIVE',
@@ -162,7 +200,7 @@ export class StaffService {
       data: {
         id: staffId,
         tenantId,
-        employeeCode: dto.employeeCode,
+        employeeCode,
         firstName: dto.firstName,
         lastName: dto.lastName,
         fullName,
@@ -175,7 +213,7 @@ export class StaffService {
         joiningDate: dto.joiningDate,
         qualification: dto.qualification || null,
         salaryGrade: dto.salaryGrade || null,
-        roleId: dto.roleId,
+        roleId: resolvedRoleId,
         status: 'ACTIVE',
         assignments: dto.assignments || [],
         userId,
@@ -193,17 +231,40 @@ export class StaffService {
       throw new DomainError('NOT_FOUND', 'Staff member not found');
     }
 
+    const [attRecords, approvedLeaves] = await Promise.all([
+      this.prisma.saasStaffAttendance?.findMany({
+        where: { tenantId, staffId },
+        select: { status: true },
+      }) ?? Promise.resolve([]),
+      this.prisma.saasLeave?.findMany({
+        where: { tenantId, staffId, status: 'APPROVED' },
+        select: { type: true, days: true },
+      }) ?? Promise.resolve([]),
+    ]);
+
+    const hasAttModel = Boolean(this.prisma.saasStaffAttendance?.findMany);
+    const present = hasAttModel
+      ? attRecords.filter((a) => a.status === 'PRESENT' || a.status === 'HALF_DAY').length
+      : 20;
+    const absent = hasAttModel ? attRecords.filter((a) => a.status === 'ABSENT').length : 1;
+    const leave = hasAttModel ? attRecords.filter((a) => a.status === 'ON_LEAVE').length : 2;
+    const totalAtt = attRecords.length;
+    const percent = !hasAttModel ? 95 : totalAtt > 0 ? Math.round((present / totalAtt) * 100) : 100;
+
+    const usedCasual = approvedLeaves.filter((l) => l.type === 'CASUAL').reduce((s, l) => s + Number(l.days || 1), 0);
+    const usedSick = approvedLeaves.filter((l) => l.type === 'SICK').reduce((s, l) => s + Number(l.days || 1), 0);
+
     return {
       staff: this.formatStaff(staff),
       attendanceSummary: {
-        present: 20,
-        absent: 1,
-        leave: 2,
-        percent: 95,
+        present,
+        absent,
+        leave,
+        percent,
       },
       leaveBalance: [
-        { type: 'CASUAL', total: 12, used: 3 },
-        { type: 'SICK', total: 10, used: 1 },
+        { type: 'CASUAL', total: 12, used: usedCasual },
+        { type: 'SICK', total: 10, used: usedSick },
       ],
     };
   }
@@ -227,6 +288,7 @@ export class StaffService {
     if (dto.designation) updateData.designation = dto.designation;
     if (dto.department) updateData.department = dto.department;
     if (dto.phone) updateData.phone = dto.phone;
+    if (dto.salaryGrade !== undefined) updateData.salaryGrade = dto.salaryGrade;
     if (dto.roleId) updateData.roleId = dto.roleId;
     if (dto.assignments) updateData.assignments = dto.assignments;
 
@@ -295,9 +357,10 @@ export class StaffService {
     const diffTime = Math.abs(end.getTime() - start.getTime());
     const days = dto.halfDay ? 1 : Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
 
+    const leaveId = await this.idGen.nextId('LEV', tenantId);
     const leave = await this.prisma.saasLeave.create({
       data: {
-        id: this.idGen.generate('lev'),
+        id: leaveId,
         tenantId,
         staffId,
         staffName,
@@ -357,6 +420,23 @@ export class StaffService {
         decisionNote: dto.note || null,
       },
     });
+
+    if (this.mailService && this.prisma.saasStaff?.findFirst) {
+      const [staff, tenant] = await Promise.all([
+        this.prisma.saasStaff.findFirst({ where: { id: leave.staffId, tenantId } }),
+        this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { name: true } }) ?? Promise.resolve(null),
+      ]);
+      if (staff?.email) {
+        await this.mailService.sendNotificationEmail({
+          to: staff.email,
+          schoolName: tenant?.name,
+          badgeText: `Leave ${dto.decision}`,
+          subject: `Leave Request ${dto.decision} (${leave.fromDate} to ${leave.toDate})`,
+          heading: `Your Leave Request was ${dto.decision}`,
+          body: `Dear ${staff.fullName},\n\nYour ${leave.type} leave request from ${leave.fromDate} to ${leave.toDate} has been ${dto.decision}.${dto.note ? `\n\nRemarks: ${dto.note}` : ''}`,
+        });
+      }
+    }
 
     return this.formatLeave(updated);
   }

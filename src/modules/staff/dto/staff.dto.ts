@@ -30,7 +30,7 @@ export const StaffCreateSchema = z.object({
   department: z.string().min(1, 'department is required'),
   joiningDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'joiningDate must be YYYY-MM-DD'),
   qualification: z.string().optional(),
-  salaryGrade: z.string().nullable().optional(),
+  salaryGrade: z.string().max(50, 'salaryGrade must be at most 50 characters').nullable().optional(),
   roleId: z.string().min(1, 'roleId is required'),
   createLogin: z.boolean().optional(),
   assignments: z.array(StaffAssignmentSchema).optional().default([]),
@@ -44,6 +44,7 @@ export const StaffUpdateSchema = z.object({
   designation: z.string().optional(),
   department: z.string().optional(),
   phone: z.string().optional(),
+  salaryGrade: z.string().max(50, 'salaryGrade must be at most 50 characters').nullable().optional(),
   roleId: z.string().optional(),
   assignments: z.array(StaffAssignmentSchema).optional(),
 });

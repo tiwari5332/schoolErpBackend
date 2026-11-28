@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import argon2 from 'argon2';
 import { PrismaService } from '../../infra/db/prisma.service';
+import { MailService } from '../../infra/mail/mail.service';
 import { TokenService } from '../auth/token.service';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
@@ -72,6 +73,7 @@ export class OnboardingService {
     private readonly prisma: PrismaService,
     private readonly tokenService: TokenService,
     private readonly idGen: IdGenerator,
+    @Optional() private readonly mailService?: MailService,
   ) {}
 
   async getPublicPlans() {
@@ -176,10 +178,11 @@ export class OnboardingService {
       throw new DomainError('VALIDATION_ERROR', `Plan '${planCode}' not found`);
     }
 
-    const tenantId = `ten_${this.idGen.generate()}`;
-    const userId = `usr_${this.idGen.generate()}`;
-    const subId = `sub_${this.idGen.generate()}`;
-    const sessionId = `ses_${this.idGen.generate()}`;
+    const schoolCode = IdGenerator.schoolCodeFromSlug(dto.schoolName || slug);
+    const tenantId = await this.idGen.nextId('SCH', undefined, schoolCode);
+    const userId = await this.idGen.nextId('USR', tenantId, schoolCode);
+    const subId = await this.idGen.nextId('SUB', tenantId, schoolCode);
+    const sessionId = await this.idGen.nextId('SES', tenantId, schoolCode);
     const passwordHash = await argon2.hash(dto.password, { type: argon2.argon2id });
 
     const trialDays = plan.trialDays || 14;
@@ -192,36 +195,36 @@ export class OnboardingService {
     const nextYearShort = String(currentYear + 1).slice(-2);
     const sessionName = `${currentYear}-${nextYearShort}`;
 
-    const startDate = new Date(currentYear, 3, 1); // April 1
-    const endDate = new Date(currentYear + 1, 2, 31); // March 31
+    const startDate = `${currentYear}-04-01`;
+    const endDate = `${currentYear + 1}-03-31`;
 
-    const result = await this.prisma.$transaction(async (tx) => {
-      // 1. Create Tenant
-      const tenant = await tx.tenant.create({
-        data: {
-          id: tenantId,
-          name: dto.schoolName,
-          slug,
-          board: dto.board || 'CBSE',
-          address: {
-            city: dto.city,
-            state: dto.state,
-          },
-          email: dto.email,
-          phone: dto.phone,
-          status: 'TRIAL',
-        },
-      });
-
-      // 2. Create Default Roles
-      let superAdminRoleId = '';
-      for (const roleDef of DEFAULT_SYSTEM_ROLES) {
-        const roleId = `rol_${this.idGen.generate()}`;
-        if (roleDef.key === 'SUPER_ADMIN') {
-          superAdminRoleId = roleId;
-        }
-        await tx.tenantRole.create({
+    const result = await this.prisma.$transaction(
+      async (tx) => {
+        // 1. Create Tenant
+        const tenant = await tx.tenant.create({
           data: {
+            id: tenantId,
+            name: dto.schoolName,
+            slug,
+            board: dto.board || 'CBSE',
+            address: {
+              city: dto.city,
+              state: dto.state,
+            },
+            email: dto.email,
+            phone: dto.phone,
+            status: 'TRIAL',
+          },
+        });
+
+        // 2. Create Default Roles (batched to reduce network round-trips)
+        let superAdminRoleId = '';
+        const roleRecords = DEFAULT_SYSTEM_ROLES.map((roleDef) => {
+          const roleId = this.idGen.generate('ROL', `${schoolCode}${roleDef.key.slice(0, 4)}`);
+          if (roleDef.key === 'SUPER_ADMIN') {
+            superAdminRoleId = roleId;
+          }
+          return {
             id: roleId,
             tenantId,
             key: roleDef.key,
@@ -229,68 +232,105 @@ export class OnboardingService {
             description: roleDef.description,
             isSystem: roleDef.isSystem,
             permissions: roleDef.permissions,
+          };
+        });
+
+        await tx.tenantRole.createMany({
+          data: roleRecords,
+        });
+
+        // 3. Create Super Admin User
+        const user = await tx.user.create({
+          data: {
+            id: userId,
+            tenantId,
+            name: dto.adminName,
+            email: dto.email,
+            phone: dto.phone,
+            passwordHash,
+            roleId: superAdminRoleId,
+            roleKey: 'SUPER_ADMIN',
+            roleName: 'Super Admin',
+            status: 'ACTIVE',
+          },
+          include: {
+            role: true,
           },
         });
-      }
 
-      // 3. Create Super Admin User
-      const user = await tx.user.create({
-        data: {
-          id: userId,
-          tenantId,
-          name: dto.adminName,
-          email: dto.email,
-          phone: dto.phone,
-          passwordHash,
-          roleId: superAdminRoleId,
-          roleKey: 'SUPER_ADMIN',
-          roleName: 'Super Admin',
-          status: 'ACTIVE',
-        },
-        include: {
-          role: true,
-        },
-      });
-
-      // 4. Create Subscription
-      const subscription = await tx.subscription.create({
-        data: {
-          id: subId,
-          tenantId,
-          planId: plan.id,
-          planName: plan.name,
-          status: 'TRIAL',
-          billingCycle: dto.billingCycle || 'YEARLY',
-          trialEndsAt,
-          currentPeriodStart: now,
-          currentPeriodEnd: periodEnd,
-          autoRenew: true,
-          limits: plan.limits as any,
-          usage: {
-            students: 0,
-            staff: 1,
-            storageGb: 0,
-            smsCredits: 0,
+        // 4. Create Subscription
+        const subscription = await tx.subscription.create({
+          data: {
+            id: subId,
+            tenantId,
+            planId: plan.id,
+            planName: plan.name,
+            status: 'TRIAL',
+            billingCycle: dto.billingCycle || 'YEARLY',
+            trialEndsAt,
+            currentPeriodStart: now,
+            currentPeriodEnd: periodEnd,
+            autoRenew: true,
+            limits: plan.limits as any,
+            usage: {
+              students: 0,
+              staff: 1,
+              storageGb: 0,
+              smsCredits: 0,
+            },
           },
-        },
-      });
+        });
 
-      // 5. Create default Academic Session
-      await tx.academicSession.create({
-        data: {
-          id: sessionId,
-          schoolId: tenantId,
-          name: sessionName,
-          startDate,
-          endDate,
-          status: 'current',
-          isCurrent: true,
-          createdBy: userId,
-        },
-      });
+        // 5. Create default Academic Session
+        await tx.saasAcademicSession.create({
+          data: {
+            id: sessionId,
+            tenantId,
+            name: sessionName,
+            startDate,
+            endDate,
+            isActive: true,
+            isLocked: false,
+          },
+        });
 
-      return { tenant, user, subscription };
-    });
+        // 6. Auto-create readable Fee Categories, Bell Periods, Houses & ID Sequences for every school
+        if ((tx as any).saasFeeCategory?.createMany) {
+          await (tx as any).saasFeeCategory.createMany({
+            data: [
+              { id: this.idGen.generate('FCAT', `${schoolCode}TUI`), tenantId, name: 'Tuition Fee', code: 'TUI', description: 'Regular academic tuition' },
+              { id: this.idGen.generate('FCAT', `${schoolCode}ADM`), tenantId, name: 'Admission Fee', code: 'ADM', description: 'One-time admission charge' },
+              { id: this.idGen.generate('FCAT', `${schoolCode}TRN`), tenantId, name: 'Transport Fee', code: 'TRN', description: 'Bus and van commute' },
+              { id: this.idGen.generate('FCAT', `${schoolCode}EXM`), tenantId, name: 'Examination Fee', code: 'EXM', description: 'Term examination assessment' },
+              { id: this.idGen.generate('FCAT', `${schoolCode}ANN`), tenantId, name: 'Annual Charges', code: 'ANN', description: 'Annual development fee' },
+            ],
+            skipDuplicates: true,
+          }).catch(() => {});
+        }
+
+        if ((tx as any).saasPeriod?.createMany) {
+          await (tx as any).saasPeriod.createMany({
+            data: [
+              { id: this.idGen.generate('PER', `${schoolCode}P1`), tenantId, name: 'Period 1', startTime: '08:30', endTime: '09:15', isBreak: false, order: 1, workingDays: [1, 2, 3, 4, 5, 6] },
+              { id: this.idGen.generate('PER', `${schoolCode}P2`), tenantId, name: 'Period 2', startTime: '09:15', endTime: '10:00', isBreak: false, order: 2, workingDays: [1, 2, 3, 4, 5, 6] },
+              { id: this.idGen.generate('PER', `${schoolCode}BR`), tenantId, name: 'Short Break', startTime: '10:00', endTime: '10:15', isBreak: true, order: 3, workingDays: [1, 2, 3, 4, 5, 6] },
+              { id: this.idGen.generate('PER', `${schoolCode}P3`), tenantId, name: 'Period 3', startTime: '10:15', endTime: '11:00', isBreak: false, order: 4, workingDays: [1, 2, 3, 4, 5, 6] },
+              { id: this.idGen.generate('PER', `${schoolCode}P4`), tenantId, name: 'Period 4', startTime: '11:00', endTime: '11:45', isBreak: false, order: 5, workingDays: [1, 2, 3, 4, 5, 6] },
+              { id: this.idGen.generate('PER', `${schoolCode}LN`), tenantId, name: 'Lunch Break', startTime: '11:45', endTime: '12:30', isBreak: true, order: 6, workingDays: [1, 2, 3, 4, 5, 6] },
+              { id: this.idGen.generate('PER', `${schoolCode}P5`), tenantId, name: 'Period 5', startTime: '12:30', endTime: '13:15', isBreak: false, order: 7, workingDays: [1, 2, 3, 4, 5, 6] },
+              { id: this.idGen.generate('PER', `${schoolCode}P6`), tenantId, name: 'Period 6', startTime: '13:15', endTime: '14:00', isBreak: false, order: 8, workingDays: [1, 2, 3, 4, 5, 6] },
+            ],
+            skipDuplicates: true,
+          }).catch(() => {});
+        }
+
+        return { tenant, user, subscription };
+      },
+      {
+        maxWait: 10000,
+        timeout: 30000,
+      },
+    );
 
     const permissions = Array.isArray(result.user.role.permissions)
       ? (result.user.role.permissions as string[])
@@ -302,6 +342,27 @@ export class OnboardingService {
       roleKey: result.user.roleKey,
       permissions,
     });
+
+    if (this.mailService) {
+      const frontendUrl = process.env.FRONTEND_URL || process.env.APP_URL || 'http://localhost:5173';
+      const loginUrl = `${frontendUrl}/login?slug=${encodeURIComponent(result.tenant.slug)}&email=${encodeURIComponent(result.user.email)}`;
+
+      this.mailService
+        .sendOnboardingWelcomeEmail({
+          toEmail: result.user.email,
+          adminName: result.user.name,
+          schoolName: result.tenant.name,
+          slug: result.tenant.slug,
+          loginUrl,
+          planName: result.subscription.planName,
+        })
+        .then(() => {
+          this.logger.log(`📧 Onboarding welcome email dispatched to ${result.user.email} (${result.tenant.name})`);
+        })
+        .catch((err) => {
+          this.logger.error(`Failed to dispatch welcome email to ${result.user.email}: ${err.message}`);
+        });
+    }
 
     return {
       tenant: {
@@ -362,20 +423,21 @@ export class OnboardingService {
       throw new DomainError('NOT_FOUND', 'Tenant not found');
     }
 
-    const sessionCount = await this.prisma.academicSession.count({
-      where: { schoolId: tenantId },
-    });
-
-    const userCount = await this.prisma.user.count({
-      where: { tenantId },
-    });
+    const [sessionCount, userCount, classCount, feeCount, staffCount, studentCount] = await Promise.all([
+      this.prisma.saasAcademicSession.count({ where: { tenantId } }),
+      this.prisma.user.count({ where: { tenantId } }),
+      this.prisma.schoolClass.count({ where: { tenantId } }),
+      this.prisma.saasFeeStructure.count({ where: { tenantId } }),
+      this.prisma.saasStaff.count({ where: { tenantId } }),
+      this.prisma.saasStudent.count({ where: { tenantId } }),
+    ]);
 
     const isProfileDone = !!(tenant.phone && tenant.email && tenant.address);
     const isSessionDone = sessionCount > 0;
-    const isClassesDone = false; // Classes not added yet
-    const isFeeDone = false;
-    const isStaffDone = false;
-    const isStudentsDone = false;
+    const isClassesDone = classCount > 0;
+    const isFeeDone = feeCount > 0;
+    const isStaffDone = staffCount > 0;
+    const isStudentsDone = studentCount > 0;
     const isInviteTeamDone = userCount > 1;
 
     const steps = [

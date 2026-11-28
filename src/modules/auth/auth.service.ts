@@ -1,8 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import argon2 from 'argon2';
 import crypto from 'crypto';
 import { AuthRepository } from './auth.repository';
 import { TokenService } from './token.service';
+import { MailService } from '../../infra/mail/mail.service';
 import { Clock } from '../../common/clock';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
@@ -25,7 +26,8 @@ export class AuthService {
     private readonly tokenService: TokenService,
     private readonly clock: Clock,
     private readonly idGen: IdGenerator,
-  ) {}
+    @Optional() private readonly mailService?: MailService,
+  ) { }
 
   private sanitizeUser(user: any) {
     return {
@@ -65,12 +67,35 @@ export class AuthService {
     };
   }
 
+  async listTenants(search?: string) {
+    const tenants = await this.repo.listTenants(search);
+    return tenants.map((t) => ({
+      id: t.id,
+      name: t.name,
+    }));
+  }
+
   async login(dto: LoginDto) {
     let tenantId: string | undefined;
     let tenant: any = null;
 
-    if (dto.tenantSlug) {
+    const targetTenantId = dto.tenantId || dto.tenant_id || dto.id;
+
+    if (targetTenantId) {
+      tenant = await this.repo.findTenantById(targetTenantId);
+      if (!tenant) {
+        // Fallback in case a slug was passed in tenantId field
+        tenant = await this.repo.findTenantBySlug(targetTenantId);
+      }
+      if (!tenant) {
+        throw new DomainError('UNAUTHENTICATED', `Tenant not found with provided ID '${targetTenantId}'`);
+      }
+      tenantId = tenant.id;
+    } else if (dto.tenantSlug) {
       tenant = await this.repo.findTenantBySlug(dto.tenantSlug);
+      if (!tenant) {
+        tenant = await this.repo.findTenantById(dto.tenantSlug);
+      }
       if (!tenant) {
         throw new DomainError('UNAUTHENTICATED', 'Tenant not found with provided slug');
       }
@@ -80,6 +105,10 @@ export class AuthService {
     const user = await this.repo.findUserByIdentifier(dto.identifier, tenantId);
     if (!user) {
       throw new DomainError('UNAUTHENTICATED', 'Invalid credentials');
+    }
+
+    if (tenantId && user.tenantId && user.tenantId !== tenantId) {
+      throw new DomainError('UNAUTHENTICATED', 'User does not belong to the specified tenant');
     }
 
     const isPasswordValid = await argon2.verify(user.passwordHash, dto.password);
@@ -130,6 +159,7 @@ export class AuthService {
     }
 
     return {
+      token: tokens.accessToken,
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
       expiresIn: tokens.expiresIn,
@@ -160,20 +190,31 @@ export class AuthService {
       tenant = await this.repo.findTenantById(tenantId);
     }
 
-    const permissions = Array.isArray(user.role.permissions) ? (user.role.permissions as string[]) : [];
+    const permissions = Array.isArray(user.role?.permissions) ? (user.role.permissions as string[]) : [];
 
     let activeSession: any = null;
     if (user.tenantId) {
-      const session = await this.repo.getActiveSession(user.tenantId);
-      if (session) {
-        activeSession = {
-          id: session.id,
-          name: session.name,
-          startDate: session.startDate.toISOString().slice(0, 10),
-          endDate: session.endDate.toISOString().slice(0, 10),
-          status: session.status,
-          isCurrent: session.isCurrent,
-        };
+      try {
+        const session = await this.repo.getActiveSession(user.tenantId);
+        if (session) {
+          const formatStrOrDate = (val: any) => {
+            if (!val) return '';
+            if (typeof val === 'string') return val.slice(0, 10);
+            if (val instanceof Date) return val.toISOString().slice(0, 10);
+            return String(val);
+          };
+
+          activeSession = {
+            id: session.id,
+            name: session.name,
+            startDate: formatStrOrDate(session.startDate),
+            endDate: formatStrOrDate(session.endDate),
+            status: session.status || (session.isActive ? 'current' : 'upcoming'),
+            isCurrent: session.isActive ?? session.isCurrent ?? true,
+          };
+        }
+      } catch (err: any) {
+        this.logger.warn(`Failed to resolve active session for tenant ${user.tenantId}: ${err.message}`);
       }
     }
 
@@ -188,33 +229,70 @@ export class AuthService {
   }
 
   async forgotPassword(dto: ForgotPasswordDto) {
-    const user = await this.repo.findUserByIdentifier(dto.identifier);
+    const rawIdentifier = dto.identifier || dto.email || dto.mobileNo || dto.phone || '';
+    const user = await this.repo.findUserByIdentifier(rawIdentifier);
+
     if (user) {
-      const rawToken = crypto.randomBytes(32).toString('hex');
-      const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+      // Generate 6-digit numeric OTP
+      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+      const tokenHash = crypto.createHash('sha256').update(otpCode).digest('hex');
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 mins
 
       await this.repo.createPasswordReset(
-        `pwr_${this.idGen.generate()}`,
+        this.idGen.generate('PWR'),
         user.id,
         tokenHash,
         expiresAt,
       );
 
-      this.logger.log(`Password reset link requested for user ${user.id}`);
+      // Routing rule: if user enters phone number, route OTP to user's registered mail id for now
+      const targetEmail = user.email || (rawIdentifier.includes('@') ? rawIdentifier : null);
+      const isMobileInput = !rawIdentifier.includes('@');
+
+      this.logger.log(
+        `\n============================================================\n` +
+        `🔐 [AUTH OTP DISPATCH - FORGOT PASSWORD]\n` +
+        `User ID:      ${user.id} (${user.name})\n` +
+        `Identifier:   ${rawIdentifier} (${isMobileInput ? 'Mobile Number' : 'Email Address'})\n` +
+        `Target Mail:  ${targetEmail || 'No email registered'}\n` +
+        `Routing Mode: EMAIL ONLY (per current policy)\n` +
+        `OTP Code:     ${otpCode}\n` +
+        `Valid For:    15 minutes\n` +
+        `============================================================`
+      );
+
+      // Deliver real-time email if mail service is available and email exists
+      if (targetEmail && this.mailService) {
+        await this.mailService.sendPasswordResetOtp(targetEmail, otpCode, user.name);
+      }
+
+      const maskedTarget = targetEmail
+        ? targetEmail.replace(/^(.)(.*)(@.*)$/, (_, a, b, c) => `${a}***${c}`)
+        : 'registered email';
+
+      return {
+        message: `OTP has been sent to your registered email address (${maskedTarget}).`,
+        channel: 'EMAIL',
+        target: maskedTarget,
+      };
     }
 
     return {
-      message: 'If the account exists, a reset link has been sent.',
+      message: 'If the account exists, an OTP has been sent to the registered email address.',
     };
   }
 
   async resetPassword(dto: ResetPasswordDto) {
-    const tokenHash = crypto.createHash('sha256').update(dto.token).digest('hex');
+    const rawToken = String(dto.token || dto.otp || dto.otpCode || '').trim();
+    if (!rawToken) {
+      throw new DomainError('VALIDATION_ERROR', 'Reset token or OTP is required');
+    }
+
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
     const resetRecord = await this.repo.findPasswordReset(tokenHash);
 
     if (!resetRecord || resetRecord.usedAt || resetRecord.expiresAt < new Date()) {
-      throw new DomainError('TOKEN_EXPIRED', 'Reset token is invalid or expired');
+      throw new DomainError('TOKEN_EXPIRED', 'Invalid or expired OTP');
     }
 
     const passwordHash = await argon2.hash(dto.newPassword, { type: argon2.argon2id });

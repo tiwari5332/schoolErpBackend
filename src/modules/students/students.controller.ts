@@ -124,6 +124,42 @@ export class StudentsController {
     return this.studentsService.uploadDocument(user.tenantId, studentId, dto);
   }
 
+  @Delete('/students/:studentId/documents/:docId')
+  async deleteDocument(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+    @Param('docId') docId: string,
+  ) {
+    return this.studentsService.deleteStudentDocument(user.tenantId, studentId, docId);
+  }
+
+  @Get('/students/:studentId/incidents')
+  async getIncidents(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+  ) {
+    return this.studentsService.getStudentIncidents(user.tenantId, studentId);
+  }
+
+  @Post('/students/:studentId/incidents')
+  @HttpCode(HttpStatus.CREATED)
+  async createIncident(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+    @Body() body: any,
+  ) {
+    return this.studentsService.createStudentIncident(user.tenantId, studentId, user.userId || 'Admin', body);
+  }
+
+  @Delete('/students/:studentId/incidents/:incidentId')
+  async deleteIncident(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+    @Param('incidentId') incidentId: string,
+  ) {
+    return this.studentsService.deleteStudentIncident(user.tenantId, studentId, incidentId);
+  }
+
   @Endpoint('STUDENT_PROMOTE')
   @Post('/students/promotions')
   @HttpCode(HttpStatus.OK)
@@ -162,6 +198,51 @@ export class StudentsController {
   @Get('/students/next-admission-no')
   async getNextAdmissionNo(@CurrentUser() user: CurrentUserPayload) {
     return this.studentsService.getNextAdmissionNo(user.tenantId);
+  }
+
+  @Get('/students/:studentId/clearance')
+  async getStudentClearance(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+  ) {
+    return this.studentsService.getStudentClearance(user.tenantId, studentId);
+  }
+
+  // ----------------------------------------------------
+  // ADMISSIONS ENQUIRY PIPELINE
+  // ----------------------------------------------------
+
+  @Get('/admissions/enquiries')
+  async getAdmissionEnquiries(@CurrentUser() user: CurrentUserPayload) {
+    return this.studentsService.getAdmissionEnquiries(user.tenantId);
+  }
+
+  @Post('/admissions/enquiries')
+  @HttpCode(HttpStatus.CREATED)
+  async createAdmissionEnquiry(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: any,
+  ) {
+    return this.studentsService.createAdmissionEnquiry(user.tenantId, body);
+  }
+
+  @Patch('/admissions/enquiries/:enquiryId')
+  async updateAdmissionEnquiry(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('enquiryId') enquiryId: string,
+    @Body() body: any,
+  ) {
+    return this.studentsService.updateAdmissionEnquiry(user.tenantId, enquiryId, body);
+  }
+
+  @Post('/admissions/enquiries/:enquiryId/convert')
+  @HttpCode(HttpStatus.CREATED)
+  async convertAdmissionEnquiry(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('enquiryId') enquiryId: string,
+    @Body() body: any,
+  ) {
+    return this.studentsService.convertAdmissionEnquiry(user.tenantId, enquiryId, body || {});
   }
 }
 

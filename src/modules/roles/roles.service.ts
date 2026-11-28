@@ -142,7 +142,7 @@ export class RolesService {
   }
 
   async createRole(tenantId: string, dto: RoleCreateDto) {
-    const key = `CUSTOM_${this.idGen.generate().slice(-6).toUpperCase()}`;
+    const key = `CUSTOM_${this.idGen.generate('ROL').slice(-6).toUpperCase()}`;
 
     // Validate that provided permissions are recognized
     for (const p of dto.permissions) {
@@ -151,9 +151,10 @@ export class RolesService {
       }
     }
 
+    const roleId = await this.idGen.nextId('ROL', tenantId);
     const role = await this.prisma.tenantRole.create({
       data: {
-        id: `rol_${this.idGen.generate()}`,
+        id: roleId,
         tenantId,
         key,
         name: dto.name,

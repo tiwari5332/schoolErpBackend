@@ -1,12 +1,41 @@
 import { z } from 'zod';
 import dotenv from 'dotenv';
+import fs from 'fs';
 import path from 'path';
 
-dotenv.config({ path: path.resolve(process.cwd(), '.env') });
+// Load .env.local (e.g. from `vercel env pull`) first, then fallback to .env
+const envLocalPath = path.resolve(process.cwd(), '.env.local');
+const envPath = path.resolve(process.cwd(), '.env');
+
+if (fs.existsSync(envLocalPath)) {
+  dotenv.config({ path: envLocalPath });
+}
+if (fs.existsSync(envPath)) {
+  dotenv.config({ path: envPath });
+}
+
+// Vercel CLI `vercel env pull` writes "[SENSITIVE]" for variables marked Sensitive in Vercel Dashboard.
+// Strip any "[SENSITIVE]" placeholders so they don't break numeric/enum validation or fallback defaults.
+const sensitiveKeys: string[] = [];
+for (const [key, val] of Object.entries(process.env)) {
+  if (val === '[SENSITIVE]') {
+    sensitiveKeys.push(key);
+    delete process.env[key];
+  }
+}
+if (sensitiveKeys.length > 0 && process.env.NODE_ENV !== 'test') {
+  console.warn(
+    `⚠️  Detected Vercel "[SENSITIVE]" placeholders in .env.local for: ${sensitiveKeys.join(', ')}. ` +
+      `Vercel CLI cannot decrypt Sensitive env vars; restore real values in .env or .env.local.`,
+  );
+}
 
 export const EnvSchema = z.object({
-  PORT: z.coerce.number().default(8080),
-  NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
+  PORT: z.preprocess((v) => (v === '' ? undefined : v), z.coerce.number().default(8080)),
+  NODE_ENV: z.preprocess(
+    (v) => (v === '' ? undefined : v),
+    z.enum(['development', 'production', 'test']).default('development'),
+  ),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   DATABASE_REPLICA_URL: z.string().optional(),
   REDIS_URL: z.string().default('redis://localhost:6379'),

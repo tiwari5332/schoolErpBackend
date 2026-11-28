@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
+import { MailService } from '../../infra/mail/mail.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
@@ -37,6 +38,7 @@ export class FeesService {
     private readonly prisma: PrismaService,
     private readonly clock: Clock,
     private readonly idGen: IdGenerator,
+    @Optional() private readonly mailService?: MailService,
   ) {}
 
   private getTodayString(): string {
@@ -79,9 +81,10 @@ export class FeesService {
       throw new DomainError('DUPLICATE_ENTRY', `Fee category with code '${dto.code}' already exists`);
     }
 
+    const catId = await this.idGen.nextId('FCAT', tenantId);
     const cat = await this.prisma.saasFeeCategory.create({
       data: {
-        id: this.idGen.generate('fcat'),
+        id: catId,
         tenantId,
         name: dto.name,
         code: dto.code,
@@ -130,7 +133,7 @@ export class FeesService {
   }
 
   async createStructure(tenantId: string, dto: FeeStructureCreateDto) {
-    const structureId = this.idGen.generate('fstr');
+    const structureId = await this.idGen.nextId('FSTR', tenantId);
 
     // Resolve category names for heads
     const headsWithNames: any[] = [];
@@ -178,9 +181,10 @@ export class FeesService {
 
     for (const s of students) {
       for (const h of headsWithNames) {
+        const lineId = await this.idGen.nextId('FLN', tenantId);
         await this.prisma.saasStudentFeeLine.create({
           data: {
-            id: this.idGen.generate('fline'),
+            id: lineId,
             tenantId,
             studentId: s.id,
             structureId,
@@ -289,9 +293,10 @@ export class FeesService {
       if (def) categoryName = def.name;
     }
 
+    const lineId = await this.idGen.nextId('FLN', tenantId);
     const line = await this.prisma.saasStudentFeeLine.create({
       data: {
-        id: this.idGen.generate('fline'),
+        id: lineId,
         tenantId,
         studentId,
         structureId: null,
@@ -406,9 +411,13 @@ export class FeesService {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
 
-    const count = await this.prisma.saasFeePayment.count({ where: { tenantId } });
+    const [count, tenant] = await Promise.all([
+      this.prisma.saasFeePayment.count({ where: { tenantId } }),
+      this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { slug: true, name: true } }) ?? Promise.resolve(null),
+    ]);
+    const schoolCode = IdGenerator.schoolCodeFromSlug(tenant?.slug || tenant?.name || tenantId);
     const year = this.clock.now().getFullYear();
-    const receiptNo = `RCPT-${year}-${String(count + 1).padStart(5, '0')}`;
+    const receiptNo = `RCPT-${schoolCode}-${year}-${String(count + 1).padStart(5, '0')}`;
 
     let remainingAmount = dto.amount;
     const paidLines: any[] = [];
@@ -490,7 +499,7 @@ export class FeesService {
       data: { feeDue: newStudentFeeDue },
     });
 
-    const paymentId = this.idGen.generate('pay');
+    const paymentId = await this.idGen.nextId('PAY', tenantId);
     const payment = await this.prisma.saasFeePayment.create({
       data: {
         id: paymentId,
@@ -507,6 +516,36 @@ export class FeesService {
         lines: paidLines,
       },
     });
+
+    // Send real-time fee receipt via email
+    let emailSent = false;
+    if (this.mailService) {
+      const guardians = Array.isArray(student.guardians) ? (student.guardians as any[]) : [];
+      const emails = Array.from(
+        new Set(guardians.map((g) => g?.email).filter((e) => typeof e === 'string' && e.includes('@'))),
+      );
+      if (emails.length > 0) {
+        const tenant = await (this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { name: true } }) ??
+          Promise.resolve(null));
+        const res = await Promise.allSettled(
+          emails.map((to) =>
+            this.mailService!.sendFeeReceiptEmail({
+              tenantId,
+              to,
+              schoolName: tenant?.name,
+              studentName: student.fullName,
+              className: `${student.className}-${student.sectionName}`,
+              receiptNo: payment.receiptNo,
+              amount: payment.amount,
+              mode: payment.mode,
+              paidAt: payment.paidAt.toISOString().split('T')[0],
+              lines: paidLines,
+            }),
+          ),
+        );
+        emailSent = res.some((r) => r.status === 'fulfilled' && r.value);
+      }
+    }
 
     return {
       payment: {
@@ -527,6 +566,7 @@ export class FeesService {
         paidAt: payment.paidAt.toISOString(),
         collectedBy: payment.collectedBy,
         lines: paidLines,
+        emailSent,
       },
     };
   }
@@ -589,7 +629,7 @@ export class FeesService {
       paidAt: payment.paidAt.toISOString(),
       collectedBy: payment.collectedBy,
       lines: Array.isArray(payment.lines) ? payment.lines : [],
-      pdfUrl: `https://storage.edutrio.internal/${tenantId}/receipts/${payment.receiptNo}.pdf`,
+      pdfUrl: `/api/fees/payments/${payment.id}/receipt`,
     };
   }
 
@@ -658,9 +698,10 @@ export class FeesService {
       data: { feeDue: updatedStudentFeeDue },
     });
 
+    const fconId = await this.idGen.nextId('FCON', tenantId);
     const concession = await this.prisma.saasFeeConcession.create({
       data: {
-        id: this.idGen.generate('fcon'),
+        id: fconId,
         tenantId,
         studentId: dto.studentId,
         lineId: dto.lineId || null,
@@ -705,6 +746,21 @@ export class FeesService {
 
     const totalDues = defaulters.reduce((sum, d) => sum + Number(d.feeDue), 0);
 
+    const unpaidLines = await this.prisma.saasStudentFeeLine.findMany({
+      where: {
+        tenantId,
+        studentId: { in: defaulters.map((d) => d.id) },
+        balance: { gt: 0 },
+      },
+      orderBy: { dueDate: 'asc' },
+    });
+    const oldestDueByStudent = new Map<string, string>();
+    for (const line of unpaidLines) {
+      if (!oldestDueByStudent.has(line.studentId) && line.dueDate) {
+        oldestDueByStudent.set(line.studentId, line.dueDate);
+      }
+    }
+
     const items = defaulters.map((d) => ({
       studentId: d.id,
       admissionNo: d.admissionNo,
@@ -712,7 +768,8 @@ export class FeesService {
       className: d.className,
       sectionName: d.sectionName,
       feeDue: Number(d.feeDue),
-      oldestDueDate: '2026-11-10',
+      oldestDueDate: oldestDueByStudent.get(d.id) || null,
+      email: Array.isArray(d.guardians) ? (d.guardians as any[]).find((g) => g?.email)?.email || null : null,
       phone: Array.isArray(d.guardians) && (d.guardians as any[])[0]?.phone ? (d.guardians as any[])[0].phone : null,
     }));
 
@@ -723,14 +780,83 @@ export class FeesService {
     };
   }
 
-  async sendReminders(tenantId: string, dto: FeeRemindersSendDto) {
-    const channel = dto.channel || 'SMS';
-    const sentCount = dto.studentIds && dto.studentIds.length > 0 ? dto.studentIds.length : 12;
+  private async getChannelPreferences(tenantId: string): Promise<{
+    emailEnabled: boolean;
+    smsEnabled: boolean;
+    whatsappEnabled: boolean;
+  }> {
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe?.(
+        `SELECT data FROM saas_tenant_preferences WHERE tenant_id = $1`,
+        tenantId,
+      );
+      if (rows && rows.length > 0 && rows[0]?.data) {
+        const d = rows[0].data;
+        return {
+          emailEnabled: d.emailEnabled !== undefined ? Boolean(d.emailEnabled) : true,
+          smsEnabled: d.smsEnabled !== undefined ? Boolean(d.smsEnabled) : false,
+          whatsappEnabled: d.whatsappEnabled !== undefined ? Boolean(d.whatsappEnabled) : false,
+        };
+      }
+    } catch {
+      // safe default when table absent or mocked
+    }
+    return { emailEnabled: true, smsEnabled: false, whatsappEnabled: false };
+  }
 
-    this.logger.log(`[Fee Reminders] Queued ${sentCount} reminders via ${channel} for tenant ${tenantId}`);
+  async sendReminders(tenantId: string, dto: FeeRemindersSendDto) {
+    const prefs = await this.getChannelPreferences(tenantId);
+    const channel = (dto.channel || 'EMAIL').toUpperCase();
+    if (channel === 'EMAIL' && !prefs.emailEnabled) {
+      throw new DomainError('VALIDATION_ERROR', 'Email service is currently disabled in System Settings.');
+    }
+    if (channel === 'SMS' && !prefs.smsEnabled) {
+      throw new DomainError('VALIDATION_ERROR', 'SMS service is disabled in System Settings. Enable SMS under System Settings or choose Email.');
+    }
+    if (channel === 'WHATSAPP' && !prefs.whatsappEnabled) {
+      throw new DomainError('VALIDATION_ERROR', 'WhatsApp service is disabled in System Settings. Enable WhatsApp under System Settings or choose Email.');
+    }
+
+    const where: any = { tenantId, feeDue: { gt: 0 } };
+    if (dto.studentIds && dto.studentIds.length > 0) {
+      where.id = { in: dto.studentIds };
+    }
+
+    const targetStudents = await this.prisma.saasStudent.findMany({ where });
+    const filteredTargets =
+      dto.studentIds && dto.studentIds.length > 0
+        ? targetStudents.filter((s) => dto.studentIds!.includes(s.id))
+        : targetStudents;
+
+    let delivered = 0;
+    if (channel === 'EMAIL' && this.mailService && filteredTargets.length > 0) {
+      const tenant = await (this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { name: true } }) ??
+        Promise.resolve(null));
+      for (const stu of filteredTargets) {
+        const guardians = Array.isArray(stu.guardians) ? (stu.guardians as any[]) : [];
+        const emails = Array.from(
+          new Set(guardians.map((g) => g?.email).filter((e) => typeof e === 'string' && e.includes('@'))),
+        );
+        for (const to of emails) {
+          const ok = await this.mailService.sendFeeReminderEmail({
+            tenantId,
+            to,
+            schoolName: tenant?.name,
+            studentName: stu.fullName,
+            className: `${stu.className}-${stu.sectionName}`,
+            feeDue: Number(stu.feeDue || 0),
+          });
+          if (ok) delivered += 1;
+        }
+      }
+    }
+
+    const sentCount = filteredTargets.length;
+    this.logger.log(`[Fee Reminders] Processed ${sentCount} ${channel} reminders (${delivered} delivered) for tenant ${tenantId}`);
 
     return {
       sent: sentCount,
+      delivered,
       channel,
     };
   }
@@ -758,7 +884,7 @@ export class FeesService {
     const totalPending = defaulters.reduce((sum, d) => sum + Number(d.feeDue), 0);
     const defaultersCount = defaulters.length;
     const totalBilled = collectedThisMonth + totalPending;
-    const collectionRate = totalBilled > 0 ? Number(((collectedThisMonth / totalBilled) * 100).toFixed(1)) : 85.0;
+    const collectionRate = totalBilled > 0 ? Number(((collectedThisMonth / totalBilled) * 100).toFixed(1)) : 0;
 
     return {
       collectedToday,
@@ -774,12 +900,12 @@ export class FeesService {
   // ----------------------------------------------------
 
   async initiateOnlinePayment(tenantId: string, dto: FeeOnlineInitiateDto) {
-    const orderId = `ord_${this.idGen.generate()}`;
+    const orderId = this.idGen.generate('ORD');
     return {
       orderId,
       amount: dto.amount,
       currency: 'INR',
-      key: 'rzp_test_mock_edutrio_key',
+      key: process.env.RAZORPAY_KEY_ID || '',
     };
   }
 

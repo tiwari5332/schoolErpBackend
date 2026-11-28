@@ -114,6 +114,13 @@ describe('Phase B1: Identity & SaaS Module Suite', () => {
           mockRoles.push(role);
           return role;
         }),
+        createMany: vi.fn(async ({ data }: any) => {
+          const arr = Array.isArray(data) ? data : [data];
+          for (const item of arr) {
+            mockRoles.push({ ...item, createdAt: new Date(), updatedAt: new Date() });
+          }
+          return { count: arr.length };
+        }),
         update: vi.fn(async ({ where, data }: any) => {
           const idx = mockRoles.findIndex((r) => r.id === where.id);
           if (idx !== -1) {
@@ -269,6 +276,14 @@ describe('Phase B1: Identity & SaaS Module Suite', () => {
           return data;
         }),
       },
+      saasAcademicSession: {
+        findFirst: vi.fn(async () => mockAcademicSessions[0] || null),
+        count: vi.fn(async () => mockAcademicSessions.length),
+        create: vi.fn(async ({ data }: any) => {
+          mockAcademicSessions.push(data);
+          return data;
+        }),
+      },
       $transaction: vi.fn(async (cb: any) => cb(createMockPrisma())),
     } as any;
   };
@@ -417,6 +432,104 @@ describe('Phase B1: Identity & SaaS Module Suite', () => {
       expect(res.permissions).toContain('dashboard.view');
     });
 
+    it('should authenticate valid user by tenantId and verify tenantId matching', async () => {
+      const mockPrisma = createMockPrisma();
+      const tokenService = new TokenService(mockPrisma, idGen);
+      const authRepo = {
+        findTenantBySlug: vi.fn(async (slug: string) => mockTenants.find((t) => t.slug === slug) || null),
+        findTenantById: vi.fn(async (id: string) => mockTenants.find((t) => t.id === id) || null),
+        findUserByIdentifier: vi.fn(async (ident: string, tId?: string) => {
+          return mockUsers.find((u) => u.email === ident && (!tId || u.tenantId === tId)) || null;
+        }),
+        updateLastLogin: vi.fn(),
+        getLatestSubscription: vi.fn(async () => mockSubscriptions[0]),
+        getActiveSession: vi.fn(async () => null),
+      } as any;
+
+      const authService = new AuthService(authRepo, tokenService, clock, idGen);
+
+      const passwordHash = await argon2.hash('Secret@123', { type: argon2.argon2id });
+      const tenant = {
+        id: 'ten_apex_global',
+        name: 'Apex Global Academy',
+        slug: 'apex-global',
+        status: 'ACTIVE',
+        email: 'info@apex.edu',
+        createdAt: new Date(),
+      };
+      mockTenants.push(tenant);
+
+      const role = { id: 'rol_admin', key: 'ADMIN', name: 'School Admin', permissions: ['dashboard.view'] };
+      mockRoles.push(role);
+
+      const user = {
+        id: 'usr_admin_apex',
+        tenantId: 'ten_apex_global',
+        name: 'Apex Admin',
+        email: 'admin.dps@schoolerp.com',
+        passwordHash,
+        roleId: role.id,
+        roleKey: 'ADMIN',
+        roleName: 'School Admin',
+        role,
+        status: 'ACTIVE',
+        mustChangePassword: false,
+        createdAt: new Date(),
+      };
+      mockUsers.push(user);
+
+      // Successful login with tenantId
+      const res = await authService.login({
+        identifier: 'admin.dps@schoolerp.com',
+        password: 'Secret@123',
+        tenantId: 'ten_apex_global',
+      });
+
+      expect(res.accessToken).toBeDefined();
+      expect(res.user.email).toBe('admin.dps@schoolerp.com');
+      expect(res.tenant?.id).toBe('ten_apex_global');
+
+      // Reject when invalid tenantId is supplied
+      await expect(
+        authService.login({
+          identifier: 'admin.dps@schoolerp.com',
+          password: 'Secret@123',
+          tenantId: 'ten_non_existent',
+        }),
+      ).rejects.toThrow(DomainError);
+    });
+
+    it('should return list of tenants with only id and name, and support search by name', async () => {
+      const mockPrisma = createMockPrisma();
+      const tokenService = new TokenService(mockPrisma, idGen);
+      const allTenants = [
+        { id: 'ten_apex_global', name: 'Apex Global Academy' },
+        { id: 'ten_sunrise', name: 'Sunrise Public School' },
+      ];
+      const authRepo = {
+        listTenants: vi.fn(async (search?: string) => {
+          if (!search) return allTenants;
+          return allTenants.filter((t) => t.name.toLowerCase().includes(search.toLowerCase()));
+        }),
+      } as any;
+
+      const authService = new AuthService(authRepo, tokenService, clock, idGen);
+      const list = await authService.listTenants();
+
+      expect(list.length).toBe(2);
+      expect(list[0]).toEqual({
+        id: 'ten_apex_global',
+        name: 'Apex Global Academy',
+      });
+      expect(Object.keys(list[0])).toEqual(['id', 'name']);
+
+      // Test search filtering
+      const filtered = await authService.listTenants('apex');
+      expect(filtered.length).toBe(1);
+      expect(filtered[0].id).toBe('ten_apex_global');
+      expect(filtered[0].name).toBe('Apex Global Academy');
+    });
+
     it('should reject invalid password with UNAUTHENTICATED', async () => {
       const mockPrisma = createMockPrisma();
       const tokenService = new TokenService(mockPrisma, idGen);
@@ -444,6 +557,59 @@ describe('Phase B1: Identity & SaaS Module Suite', () => {
           password: 'WrongPassword',
         }),
       ).rejects.toThrow(DomainError);
+    });
+
+    it('should return current user profile and format active session with string or date values in me()', async () => {
+      const mockPrisma = createMockPrisma();
+      const tokenService = new TokenService(mockPrisma, idGen);
+      const authRepo = {
+        findUserById: vi.fn(async (id: string) => mockUsers.find((u) => u.id === id) || null),
+        findTenantById: vi.fn(async (id: string) => mockTenants.find((t) => t.id === id) || null),
+        getActiveSession: vi.fn(async () => ({
+          id: 'ses_2026_27',
+          name: '2026-27',
+          startDate: '2026-04-01',
+          endDate: '2027-03-31',
+          isActive: true,
+        })),
+      } as any;
+
+      const authService = new AuthService(authRepo, tokenService, clock, idGen);
+
+      const tenant = {
+        id: 'ten_apex_global',
+        name: 'Apex Global Academy',
+        slug: 'apex-global',
+        status: 'ACTIVE',
+        email: 'info@apex.edu',
+        createdAt: new Date(),
+      };
+      mockTenants.push(tenant);
+
+      const user = {
+        id: 'usr_ten_apex_global_admin',
+        tenantId: 'ten_apex_global',
+        email: 'admin.dps@schoolerp.com',
+        name: 'Admin DPS',
+        roleKey: 'ADMIN',
+        roleName: 'School Admin',
+        roleId: 'rol_admin',
+        status: 'ACTIVE',
+        createdAt: new Date(),
+        role: { permissions: ['dashboard.view', 'students.view'] },
+        tenant,
+      };
+      mockUsers.push(user);
+
+      const res = await authService.me('usr_ten_apex_global_admin', 'ten_apex_global');
+
+      expect(res.user.id).toBe('usr_ten_apex_global_admin');
+      expect(res.tenant?.slug).toBe('apex-global');
+      expect(res.permissions).toContain('dashboard.view');
+      expect(res.activeSession).toBeDefined();
+      expect(res.activeSession.id).toBe('ses_2026_27');
+      expect(res.activeSession.startDate).toBe('2026-04-01');
+      expect(res.activeSession.endDate).toBe('2027-03-31');
     });
   });
 
@@ -482,7 +648,38 @@ describe('Phase B1: Identity & SaaS Module Suite', () => {
 
       // Verify academic session created
       expect(mockAcademicSessions.length).toBe(1);
-      expect(mockAcademicSessions[0].isCurrent).toBe(true);
+      expect(mockAcademicSessions[0].isActive ?? mockAcademicSessions[0].isCurrent).toBe(true);
+    });
+
+    it('should send an onboarding welcome email with login link when school registration succeeds', async () => {
+      const mockPrisma = createMockPrisma();
+      const tokenService = new TokenService(mockPrisma, idGen);
+      const mockMailService = {
+        sendOnboardingWelcomeEmail: vi.fn().mockResolvedValue(true),
+      } as any;
+      const onboardingService = new OnboardingService(mockPrisma, tokenService, idGen, mockMailService);
+
+      await onboardingService.registerSchool({
+        schoolName: 'Delhi Heritage Academy',
+        city: 'New Delhi',
+        state: 'Delhi',
+        adminName: 'Rohan Sharma',
+        email: 'rohan.admin@delhiheritage.edu',
+        phone: '+919811223344',
+        password: 'Password@123',
+        planCode: 'GROWTH',
+        billingCycle: 'YEARLY',
+        acceptTerms: true,
+      });
+
+      expect(mockMailService.sendOnboardingWelcomeEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toEmail: 'rohan.admin@delhiheritage.edu',
+          adminName: 'Rohan Sharma',
+          schoolName: 'Delhi Heritage Academy',
+          loginUrl: expect.stringContaining('/login'),
+        }),
+      );
     });
   });
 
@@ -658,7 +855,7 @@ describe('Phase B1: Identity & SaaS Module Suite', () => {
       });
 
       expect(inviteRes.user.status).toBe('INVITED');
-      expect(inviteRes.inviteLink).toContain('https://app.edutrio.com/accept-invite?token=');
+      expect(inviteRes.inviteLink).toContain('/accept-invite?token=');
 
       // Extract raw token from invite link and accept invite
       const token = inviteRes.inviteLink.split('token=')[1];

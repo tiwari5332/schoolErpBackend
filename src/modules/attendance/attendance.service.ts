@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
+import { MailService } from '../../infra/mail/mail.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
@@ -22,6 +23,7 @@ export class AttendanceService {
     private readonly prisma: PrismaService,
     private readonly clock: Clock,
     private readonly idGen: IdGenerator,
+    @Optional() private readonly mailService?: MailService,
   ) {}
 
   private getTodayString(): string {
@@ -154,8 +156,35 @@ export class AttendanceService {
       }
     }
 
+    let notifiedCount = 0;
     if (notifyParentsOfAbsent && absent > 0) {
-      this.logger.log(`[Notification] Triggered absent notifications for ${absent} students on ${date}`);
+      const absentIds = records.filter((r) => r.status === 'ABSENT').map((r) => r.studentId);
+      if (this.mailService && absentIds.length > 0 && this.prisma.saasStudent?.findMany) {
+        const [tenant, absentStudents] = await Promise.all([
+          this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { name: true } }) ?? Promise.resolve(null),
+          this.prisma.saasStudent.findMany({ where: { tenantId, id: { in: absentIds } } }),
+        ]);
+        for (const stu of absentStudents) {
+          if (!absentIds.includes(stu.id)) continue;
+          const guardians = Array.isArray(stu.guardians) ? (stu.guardians as any[]) : [];
+          const emails = Array.from(
+            new Set(guardians.map((g) => g?.email).filter((e) => typeof e === 'string' && e.includes('@'))),
+          );
+          for (const to of emails) {
+            const ok = await this.mailService.sendNotificationEmail({
+              tenantId,
+              to,
+              schoolName: tenant?.name,
+              badgeText: 'Attendance Alert',
+              subject: `Absence Alert: ${stu.fullName} (${date})`,
+              heading: `Attendance Notification for ${stu.fullName}`,
+              body: `Dear Parent / Guardian,\n\nPlease be informed that your ward ${stu.fullName} (${stu.className}-${stu.sectionName}) was marked ABSENT on ${date}.\n\nIf you have already submitted a leave application, please ignore this message.`,
+            });
+            if (ok) notifiedCount += 1;
+          }
+        }
+      }
+      this.logger.log(`[Email Notification] Dispatched absent alerts for ${absent} students (${notifiedCount} emails delivered) on ${date}`);
     }
 
     return {
@@ -164,6 +193,7 @@ export class AttendanceService {
       absent,
       late,
       notified: notifyParentsOfAbsent ? absent : 0,
+      emailsDelivered: notifiedCount,
     };
   }
 

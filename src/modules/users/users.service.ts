@@ -1,7 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import crypto from 'crypto';
 import argon2 from 'argon2';
 import { PrismaService } from '../../infra/db/prisma.service';
+import { MailService } from '../../infra/mail/mail.service';
 import { TokenService } from '../auth/token.service';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
@@ -22,6 +23,7 @@ export class UsersService {
     private readonly prisma: PrismaService,
     private readonly tokenService: TokenService,
     private readonly idGen: IdGenerator,
+    @Optional() private readonly mailService?: MailService,
   ) {}
 
   private formatUser(user: any) {
@@ -112,7 +114,7 @@ export class UsersService {
     const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
 
-    const userId = `usr_${this.idGen.generate()}`;
+    const userId = await this.idGen.nextId('USR', tenantId);
     const placeholderPasswordHash = await argon2.hash(crypto.randomBytes(16).toString('hex'), {
       type: argon2.argon2id,
     });
@@ -137,7 +139,7 @@ export class UsersService {
 
       await tx.userInvite.create({
         data: {
-          id: `inv_${this.idGen.generate()}`,
+          id: this.idGen.generate('INV'),
           tenantId,
           email: dto.email,
           name: dto.name,
@@ -151,7 +153,21 @@ export class UsersService {
       return createdUser;
     });
 
-    const inviteLink = `https://app.edutrio.com/accept-invite?token=${rawToken}`;
+    const baseUrl = process.env.FRONTEND_URL || '';
+    const inviteLink = `${baseUrl}/accept-invite?token=${rawToken}`;
+
+    if (this.mailService && dto.email) {
+      const tenant = await (this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { name: true } }) ??
+        Promise.resolve(null));
+      await this.mailService.sendNotificationEmail({
+        to: dto.email,
+        schoolName: tenant?.name,
+        badgeText: 'Account Invitation',
+        subject: `You are invited to join ${tenant?.name || 'School ERP'}`,
+        heading: `Welcome ${dto.name || 'Member'}`,
+        body: `You have been invited to access the School ERP portal as ${user.roleName || 'Staff/User'}.\n\nActivate your account using this invite link:\n${inviteLink}`,
+      });
+    }
 
     return {
       user: this.formatUser(user),
@@ -233,7 +249,7 @@ export class UsersService {
 
     await this.prisma.passwordReset.create({
       data: {
-        id: `pwr_${this.idGen.generate()}`,
+        id: this.idGen.generate('PWR'),
         userId: user.id,
         tokenHash,
         expiresAt,

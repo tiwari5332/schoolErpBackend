@@ -87,9 +87,10 @@ export class CalendarService {
       throw new DomainError('VALIDATION_ERROR', 'endDate cannot be before startDate');
     }
 
+    const evtId = await this.idGen.nextId('EVT', tenantId);
     const event = await this.prisma.calendarEvent.create({
       data: {
-        id: this.idGen.generate('evt'),
+        id: evtId,
         tenantId,
         title: dto.title,
         type: dto.type || 'EVENT',

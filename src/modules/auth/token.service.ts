@@ -50,14 +50,14 @@ export class TokenService {
     const accessToken = this.generateAccessToken(user);
     const rawRefreshToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = this.hashToken(rawRefreshToken);
-    const familyId = `rtf_${this.idGen.generate()}`;
+    const familyId = this.idGen.generate('RTF');
     const expiresInDays = rememberMe ? 30 : 7;
     const expiresAt = new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000);
 
     try {
       await this.prisma.refreshToken.create({
         data: {
-          id: `rt_${this.idGen.generate()}`,
+          id: this.idGen.generate('RT'),
           userId: user.id,
           tokenHash,
           familyId,
@@ -125,7 +125,7 @@ export class TokenService {
 
     await this.prisma.refreshToken.create({
       data: {
-        id: `rt_${this.idGen.generate()}`,
+        id: this.idGen.generate('RT'),
         userId: tokenRecord.userId,
         tokenHash: nextTokenHash,
         familyId: tokenRecord.familyId,

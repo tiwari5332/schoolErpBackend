@@ -90,7 +90,7 @@ export class TimetableService {
 
     const createdItems: any[] = [];
     for (const p of dto.periods) {
-      const id = p.id || this.idGen.generate('per');
+      const id = p.id || await this.idGen.nextId('PER', tenantId);
       const item = await this.prisma.saasPeriod.create({
         data: {
           id,
@@ -223,9 +223,10 @@ export class TimetableService {
         },
       });
     } else {
+      const ttbId = await this.idGen.nextId('TTB', tenantId);
       entry = await this.prisma.saasTimetableEntry.create({
         data: {
-          id: this.idGen.generate('ttb'),
+          id: ttbId,
           tenantId,
           classId,
           sectionId,
@@ -297,9 +298,10 @@ export class TimetableService {
       throw new DomainError('TIMETABLE_CONFLICT', 'Substitute teacher is already scheduled for this period');
     }
 
+    const sbsId = await this.idGen.nextId('SBS', tenantId);
     const sub = await this.prisma.saasTimetableSubstitution.create({
       data: {
-        id: this.idGen.generate('sbs'),
+        id: sbsId,
         tenantId,
         date,
         entryId,

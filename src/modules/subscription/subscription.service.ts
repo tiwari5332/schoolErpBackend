@@ -77,7 +77,7 @@ export class SubscriptionService {
       baseAmount = Math.round(baseAmount * 0.9);
     }
 
-    const orderId = `ord_${this.idGen.generate()}`;
+    const orderId = this.idGen.generate('ORD');
 
     await this.prisma.paymentOrder.create({
       data: {
@@ -172,7 +172,7 @@ export class SubscriptionService {
       } else {
         sub = await tx.subscription.create({
           data: {
-            id: `sub_${this.idGen.generate()}`,
+            id: this.idGen.generate('SUB'),
             tenantId,
             planId: plan.id,
             planName: plan.name,
@@ -190,7 +190,7 @@ export class SubscriptionService {
       // 4. Create invoice
       await tx.subscriptionInvoice.create({
         data: {
-          id: `inv_${this.idGen.generate()}`,
+          id: this.idGen.generate('INV'),
           tenantId,
           number: invoiceNumber,
           planId: plan.id,

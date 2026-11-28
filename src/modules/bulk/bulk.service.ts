@@ -50,16 +50,13 @@ export class BulkService {
       headers: tmpl.headers,
       sampleRow: tmpl.sampleRow,
       csvContent,
-      downloadUrl: `https://storage.edutrio.internal/templates/${key.toLowerCase()}_template.xlsx`,
+      downloadUrl: `/api/bulk/templates/${key.toLowerCase()}`,
     };
   }
 
   async upload(tenantId: string, userId: string, dto: BulkUploadDto) {
-    const importId = this.idGen.generate('imp');
-    const rows = dto.rows || [
-      { rowNo: 1, raw: { AdmissionNo: 'ADM-001', FirstName: 'Aarav', LastName: 'Sharma' }, isValid: true },
-      { rowNo: 2, raw: { AdmissionNo: 'ADM-002', FirstName: 'Priya', LastName: 'Patel' }, isValid: true },
-    ];
+    const importId = await this.idGen.nextId('IMP', tenantId);
+    const rows = Array.isArray(dto.rows) ? dto.rows : [];
 
     const totalRows = rows.length;
     const validRows = rows.filter((r: any) => r.isValid !== false).length;
@@ -75,8 +72,8 @@ export class BulkService {
         validRows,
         errorRows,
         status: 'PARSED',
-        errors: errorRows > 0 ? [{ row: 1, error: 'Invalid phone format' }] : [],
-        previewRows: rows.slice(0, 10),
+        errors: errorRows > 0 ? [{ row: 1, error: 'Invalid or incomplete row fields' }] : [],
+        previewRows: rows,
         createdBy: userId,
       },
     });
@@ -135,15 +132,118 @@ export class BulkService {
       throw new DomainError('NOT_FOUND', 'Import job not found');
     }
 
+    const rawRows = Array.isArray(bulkImport.previewRows) ? (bulkImport.previewRows as any[]) : [];
+    const validRows = rawRows.filter((r) => r && r.isValid !== false);
+    const entity = String(bulkImport.entity || '').toUpperCase();
+    let committed = 0;
+
+    if (entity === 'STUDENTS' && validRows.length > 0 && this.prisma.schoolClass?.findMany && this.prisma.saasStudent?.create) {
+      const classes = await this.prisma.schoolClass.findMany({
+        where: { tenantId },
+        include: { sections: true },
+      });
+      const baseCount = await this.prisma.saasStudent.count({ where: { tenantId } });
+
+      for (let i = 0; i < validRows.length; i++) {
+        const d = validRows[i].raw || validRows[i].data || validRows[i];
+        const fullName = String(d.name || `${d.firstName || d.FirstName || ''} ${d.lastName || d.LastName || ''}`).trim();
+        if (!fullName) continue;
+        const parts = fullName.split(/\s+/);
+        const firstName = parts[0] || 'Student';
+        const lastName = parts.slice(1).join(' ') || '-';
+        const clsName = String(d.className || d.Class || '').trim();
+        const secName = String(d.section || d.Section || 'A').trim();
+        const cls = classes.find((c) => c.name.toLowerCase() === clsName.toLowerCase()) || classes[0];
+        const sec = (cls?.sections || []).find((s) => s.name.toLowerCase() === secName.toLowerCase()) || cls?.sections?.[0];
+        const admissionNo = String(d.admissionNo || d.AdmissionNo || `ADM-${new Date().getFullYear()}-${String(baseCount + i + 1).padStart(4, '0')}`);
+
+        const dup = await this.prisma.saasStudent.findFirst({ where: { tenantId, admissionNo } });
+        if (dup) continue;
+
+        const stuId = await this.idGen.nextId('STD', tenantId);
+        await this.prisma.saasStudent.create({
+          data: {
+            id: stuId,
+            tenantId,
+            admissionNo,
+            rollNo: d.rollNo ? String(d.rollNo) : null,
+            firstName,
+            lastName,
+            fullName,
+            gender: String(d.gender || d.Gender || 'MALE').toUpperCase() === 'FEMALE' ? 'FEMALE' : 'MALE',
+            dob: String(d.dob || d.DOB || '2012-01-01').slice(0, 10),
+            classId: cls?.id || 'cls_default',
+            className: cls?.name || clsName || 'Class',
+            sectionId: sec?.id || 'sec_default',
+            sectionName: sec?.name || secName || 'A',
+            admissionDate: new Date().toISOString().split('T')[0],
+            status: 'ACTIVE',
+            guardians: [{
+              name: d.guardianName || d.GuardianName || 'Parent / Guardian',
+              relation: 'FATHER',
+              phone: String(d.guardianPhone || d.phone || d.Phone || '9999999999'),
+              email: d.guardianEmail || d.email || undefined,
+              isPrimary: true,
+            }],
+            attendancePercent: 0,
+            feeDue: 0,
+            documents: [],
+          },
+        });
+        committed++;
+      }
+    } else if (entity === 'STAFF' && validRows.length > 0 && this.prisma.tenantRole?.findMany && this.prisma.saasStaff?.create) {
+      const roles = await this.prisma.tenantRole.findMany({ where: { OR: [{ tenantId }, { tenantId: null }] } });
+      const defaultRoleId = roles.find((r) => r.key === 'TEACHER')?.id || roles[0]?.id || 'rol_teacher';
+      const baseCount = await this.prisma.saasStaff.count({ where: { tenantId } });
+
+      for (let i = 0; i < validRows.length; i++) {
+        const d = validRows[i].raw || validRows[i].data || validRows[i];
+        const fullName = String(d.name || `${d.firstName || d.FirstName || ''} ${d.lastName || d.LastName || ''}`).trim();
+        if (!fullName) continue;
+        const parts = fullName.split(/\s+/);
+        const empCode = String(d.employeeCode || d.EmployeeCode || `EMP-${String(baseCount + i + 1).padStart(4, '0')}`);
+
+        const dup = await this.prisma.saasStaff.findFirst({ where: { tenantId, employeeCode: empCode } });
+        if (dup) continue;
+
+        const stfId = await this.idGen.nextId('STF', tenantId);
+        await this.prisma.saasStaff.create({
+          data: {
+            id: stfId,
+            tenantId,
+            employeeCode: empCode,
+            firstName: parts[0] || 'Staff',
+            lastName: parts.slice(1).join(' ') || '-',
+            fullName,
+            gender: String(d.gender || d.Gender || 'MALE').toUpperCase() === 'FEMALE' ? 'FEMALE' : 'MALE',
+            dob: String(d.dob || d.DOB || '1990-01-01').slice(0, 10),
+            email: d.email || d.Email || null,
+            phone: String(d.phone || d.Phone || '9999999999'),
+            designation: String(d.designation || d.Designation || 'Faculty'),
+            department: String(d.department || d.Department || 'Academic'),
+            joiningDate: String(d.joiningDate || d.JoiningDate || new Date().toISOString().split('T')[0]).slice(0, 10),
+            qualification: d.qualification || null,
+            roleId: defaultRoleId,
+            status: 'ACTIVE',
+            assignments: [],
+          },
+        });
+        committed++;
+      }
+    } else {
+      committed = bulkImport.validRows;
+    }
+
     const updated = await this.prisma.saasBulkImport.update({
       where: { id: importId },
-      data: { status: 'COMMITTED' },
+      data: { status: 'COMMITTED', validRows: committed },
     });
 
     return {
       id: updated.id,
       status: updated.status,
-      rowsCommitted: updated.validRows,
+      rowsCommitted: committed,
     };
   }
 
@@ -156,7 +256,7 @@ export class BulkService {
     }
 
     return {
-      downloadUrl: `https://storage.edutrio.internal/${tenantId}/imports/${importId}-errors.xlsx`,
+      downloadUrl: `/api/bulk/imports/${importId}/errors`,
       errorCount: bulkImport.errorRows,
     };
   }

@@ -13,9 +13,9 @@ export function Endpoint(endpointId: EndpointId) {
     throw new Error(`Invalid EndpointId: "${endpointId}". Not found in CONTRACT_ROUTES.`);
   }
 
-  // Contract paths start with e.g. "/auth/login".
-  // Remove leading slash if controller has base path, or strip /api/v1 if included.
-  const cleanPath = route.path.replace(/^\//, '');
+  // Contract paths start with e.g. "/auth/login" or "/students/{studentId}".
+  // Strip leading slash and convert OpenAPI {param} syntax to Fastify/Express :param syntax.
+  const cleanPath = route.path.replace(/^\//, '').replace(/\{([^}]+)\}/g, ':$1');
 
   let methodDecorator: MethodDecorator;
   switch (route.method) {

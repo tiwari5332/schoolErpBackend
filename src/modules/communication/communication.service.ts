@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
+import { MailService } from '../../infra/mail/mail.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
@@ -17,14 +18,14 @@ export const DEFAULT_TEMPLATES = [
   {
     id: 'tmpl_fee_due',
     name: 'Fee Due Reminder',
-    channel: 'SMS',
+    channel: 'EMAIL',
     content: 'Dear Guardian, fee of Rs. {{amount}} for {{student_name}} is due on {{due_date}}.',
     variables: ['amount', 'student_name', 'due_date'],
   },
   {
     id: 'tmpl_att_absent',
     name: 'Student Absent Alert',
-    channel: 'WHATSAPP',
+    channel: 'EMAIL',
     content: 'Dear Parent, your child {{student_name}} was marked absent today ({{date}}).',
     variables: ['student_name', 'date'],
   },
@@ -45,6 +46,7 @@ export class CommunicationService {
     private readonly prisma: PrismaService,
     private readonly clock: Clock,
     private readonly idGen: IdGenerator,
+    @Optional() private readonly mailService?: MailService,
   ) {}
 
   // ----------------------------------------------------
@@ -83,21 +85,118 @@ export class CommunicationService {
     };
   }
 
+  private async resolveAudienceEmails(
+    tenantId: string,
+    targetAudience: string,
+    targetClassIds?: string[],
+  ): Promise<string[]> {
+    const emails = new Set<string>();
+    const collectGuardianEmails = (students: any[]) => {
+      for (const s of students) {
+        const guardians = Array.isArray(s.guardians) ? s.guardians : [];
+        for (const g of guardians) {
+          if (g?.email && typeof g.email === 'string' && g.email.includes('@')) {
+            emails.add(g.email.trim());
+          }
+        }
+      }
+    };
+
+    const includeStaff = targetAudience === 'STAFF' || targetAudience === 'ALL';
+    const includeStudents =
+      targetAudience === 'ALL' ||
+      targetAudience === 'STUDENTS' ||
+      targetAudience === 'PARENTS' ||
+      targetAudience === 'CLASS';
+
+    if (includeStaff && this.prisma.saasStaff?.findMany) {
+      const staffList = await this.prisma.saasStaff.findMany({
+        where: { tenantId, status: 'ACTIVE' },
+      });
+      for (const st of staffList) {
+        if (st.email && typeof st.email === 'string' && st.email.includes('@')) {
+          emails.add(st.email.trim());
+        }
+      }
+    }
+
+    if (includeStudents && this.prisma.saasStudent?.findMany) {
+      const where: any = { tenantId, status: 'ACTIVE' };
+      if (targetAudience === 'CLASS' && targetClassIds && targetClassIds.length > 0) {
+        where.classId = { in: targetClassIds };
+      }
+      const students = await this.prisma.saasStudent.findMany({ where });
+      collectGuardianEmails(students);
+    }
+
+    return Array.from(emails);
+  }
+
+  private async getChannelPreferences(tenantId: string): Promise<{
+    emailEnabled: boolean;
+    smsEnabled: boolean;
+    whatsappEnabled: boolean;
+  }> {
+    try {
+      const rows: any[] = await this.prisma.$queryRawUnsafe?.(
+        `SELECT data FROM saas_tenant_preferences WHERE tenant_id = $1`,
+        tenantId,
+      );
+      if (rows && rows.length > 0 && rows[0]?.data) {
+        const d = rows[0].data;
+        return {
+          emailEnabled: d.emailEnabled !== undefined ? Boolean(d.emailEnabled) : true,
+          smsEnabled: d.smsEnabled !== undefined ? Boolean(d.smsEnabled) : false,
+          whatsappEnabled: d.whatsappEnabled !== undefined ? Boolean(d.whatsappEnabled) : false,
+        };
+      }
+    } catch {
+      // default when preferences table is absent or mocked
+    }
+    return { emailEnabled: true, smsEnabled: false, whatsappEnabled: false };
+  }
+
   async createNotice(tenantId: string, userId: string, dto: NoticeCreateDto) {
+    const targetAudience = dto.targetAudience || 'ALL';
     const recipientCount = await this.calculateRecipientCount(tenantId, {
-      targetAudience: dto.targetAudience,
+      targetAudience,
       targetClassIds: dto.targetClassIds,
     });
 
+    const prefs = await this.getChannelPreferences(tenantId);
+    const requested = Array.isArray(dto.channels) && dto.channels.length > 0 ? dto.channels : ['EMAIL'];
+    const isChannelEnabled = (ch: string) => {
+      const up = String(ch).toUpperCase();
+      if (up === 'EMAIL') return prefs.emailEnabled;
+      if (up === 'SMS') return prefs.smsEnabled;
+      if (up === 'WHATSAPP') return prefs.whatsappEnabled;
+      return true; // IN_APP
+    };
+
+    const enabledRequested = requested.filter(isChannelEnabled);
+    // If user explicitly picked only SMS/WHATSAPP while disabled, reject with clear System Settings guidance
+    const onlyExternalDisabled =
+      requested.every((c) => ['SMS', 'WHATSAPP', 'EMAIL'].includes(String(c).toUpperCase())) &&
+      enabledRequested.length === 0;
+    if (onlyExternalDisabled) {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        `Selected channel(s) (${requested.join(', ')}) are disabled in System Settings. Enable them under System Settings → Messaging & Channels.`,
+      );
+    }
+
+    const channels = enabledRequested.length > 0 ? Array.from(new Set(enabledRequested)) : prefs.emailEnabled ? ['EMAIL'] : [];
+
+    const ntcId = await this.idGen.nextId('NTC', tenantId);
     const notice = await this.prisma.saasNotice.create({
       data: {
-        id: this.idGen.generate('ntc'),
+        id: ntcId,
         tenantId,
         title: dto.title,
         body: dto.body,
-        targetAudience: dto.targetAudience || 'ALL',
+        targetAudience,
         targetClassIds: dto.targetClassIds || [],
-        channels: dto.channels || ['IN_APP'],
+        channels,
         attachments: dto.attachments || [],
         publishedBy: userId,
         recipientCount: recipientCount.count,
@@ -105,13 +204,41 @@ export class CommunicationService {
       },
     });
 
+    let emailsAttempted = 0;
+    let emailsDelivered = 0;
+    if (this.mailService && prefs.emailEnabled && channels.includes('EMAIL')) {
+      const [tenant, recipientEmails] = await Promise.all([
+        this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { name: true } }) ?? Promise.resolve(null),
+        this.resolveAudienceEmails(tenantId, targetAudience, dto.targetClassIds),
+      ]);
+      emailsAttempted = recipientEmails.length;
+      if (recipientEmails.length > 0) {
+        const results = await Promise.allSettled(
+          recipientEmails.map((to) =>
+            this.mailService!.sendNotificationEmail({
+              tenantId,
+              to,
+              subject: dto.title,
+              schoolName: tenant?.name,
+              badgeText: `School Circular • ${targetAudience}`,
+              heading: dto.title,
+              body: dto.body,
+            }),
+          ),
+        );
+        emailsDelivered = results.filter((r) => r.status === 'fulfilled' && r.value).length;
+      }
+    }
+
     return {
       id: notice.id,
       title: notice.title,
       body: notice.body,
       targetAudience: notice.targetAudience,
-      channels: Array.isArray(notice.channels) ? notice.channels : [],
+      channels,
       recipientCount: notice.recipientCount,
+      emailsAttempted,
+      emailsDelivered,
       publishedAt: notice.publishedAt.toISOString(),
     };
   }
@@ -175,7 +302,7 @@ export class CommunicationService {
       count = stu + stf;
     }
 
-    return { count: count || 45 };
+    return { count };
   }
 
   // ----------------------------------------------------
@@ -213,13 +340,14 @@ export class CommunicationService {
       where: { id: templateId, tenantId },
     });
 
+    const effectiveChannel = dto.channel || 'EMAIL';
     let res;
     if (existing) {
       res = await this.prisma.saasMessageTemplate.update({
         where: { id: templateId },
         data: {
           name: dto.name,
-          channel: dto.channel,
+          channel: effectiveChannel,
           content: dto.content,
           variables: dto.variables || [],
         },
@@ -230,7 +358,7 @@ export class CommunicationService {
           id: templateId,
           tenantId,
           name: dto.name,
-          channel: dto.channel,
+          channel: effectiveChannel,
           content: dto.content,
           variables: dto.variables || [],
         },
@@ -288,7 +416,7 @@ export class CommunicationService {
   }
 
   async createThread(tenantId: string, userId: string, dto: ThreadCreateDto) {
-    const threadId = this.idGen.generate('thd');
+    const threadId = await this.idGen.nextId('THR', tenantId);
 
     const participants = Array.from(new Set([userId, ...dto.participantIds]));
 
@@ -310,9 +438,10 @@ export class CommunicationService {
     });
     if (user) senderName = user.name;
 
+    const msgId = await this.idGen.nextId('MSG', tenantId);
     await this.prisma.saasChatMessage.create({
       data: {
-        id: this.idGen.generate('msg'),
+        id: msgId,
         tenantId,
         threadId,
         senderId: userId,
@@ -371,9 +500,10 @@ export class CommunicationService {
     });
     if (user) senderName = user.name;
 
+    const msgId = await this.idGen.nextId('MSG', tenantId);
     const message = await this.prisma.saasChatMessage.create({
       data: {
-        id: this.idGen.generate('msg'),
+        id: msgId,
         tenantId,
         threadId,
         senderId: userId,

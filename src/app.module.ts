@@ -47,6 +47,7 @@ import { ReportsModule } from './modules/reports/reports.module';
 import { BulkModule } from './modules/bulk/bulk.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { PortalModule } from './modules/portal/portal.module';
+import { DocumentsModule } from './modules/documents/documents.module';
 
 @Module({
   imports: [
@@ -73,6 +74,7 @@ import { PortalModule } from './modules/portal/portal.module';
     BulkModule,
     SettingsModule,
     PortalModule,
+    DocumentsModule,
   ],
   providers: [
     // Contract Coverage

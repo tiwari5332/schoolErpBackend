@@ -71,6 +71,15 @@ export class SettingsController {
     return this.settingsService.updatePreferences(user.tenantId, dto);
   }
 
+  @Post('/settings/test-email')
+  @HttpCode(HttpStatus.OK)
+  async sendTestEmail(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: { toEmail?: string },
+  ) {
+    return this.settingsService.sendTestEmail(user.tenantId, body?.toEmail);
+  }
+
   @Endpoint('FILE_UPLOAD')
   @Post('/files')
   @HttpCode(HttpStatus.CREATED)

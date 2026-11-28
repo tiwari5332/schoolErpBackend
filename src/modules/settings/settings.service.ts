@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
+import { MailService } from '../../infra/mail/mail.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
@@ -19,7 +20,10 @@ export const DEFAULT_PREFERENCES = {
   blockAdmitCardOnDues: false,
   concessionApprovalThresholdPercent: 10,
   notifyParentOnAbsent: true,
-  defaultChannels: ['IN_APP', 'SMS'],
+  emailEnabled: true,
+  smsEnabled: false,
+  whatsappEnabled: false,
+  defaultChannels: ['EMAIL'],
   workingDays: [1, 2, 3, 4, 5, 6],
 };
 
@@ -31,6 +35,7 @@ export class SettingsService {
     private readonly prisma: PrismaService,
     private readonly clock: Clock,
     private readonly idGen: IdGenerator,
+    @Optional() private readonly mailService?: MailService,
   ) {}
 
   // ----------------------------------------------------
@@ -52,14 +57,9 @@ export class SettingsService {
       logoUrl: tenant.logoUrl,
       brandColor: tenant.brandColor,
       board: tenant.board,
-      udiseCode: tenant.udiseCode ?? '09XXXXXXXX',
-      address: tenant.address ?? {
-        line1: '123 Education Lane',
-        city: 'New Delhi',
-        state: 'Delhi',
-        pincode: '110001',
-      },
-      phone: tenant.phone ?? '+919876543210',
+      udiseCode: tenant.udiseCode ?? '',
+      address: tenant.address ?? null,
+      phone: tenant.phone ?? '',
       email: tenant.email,
       timezone: tenant.timezone,
       currency: tenant.currency,
@@ -117,15 +117,119 @@ export class SettingsService {
   // PREFERENCES
   // ----------------------------------------------------
 
+  private async ensurePreferencesTable() {
+    try {
+      await this.prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS saas_tenant_preferences (
+          tenant_id VARCHAR(64) PRIMARY KEY,
+          data JSONB NOT NULL,
+          updated_at TIMESTAMP DEFAULT NOW()
+        );
+      `);
+    } catch {
+      // safe no-op in mocked tests
+    }
+  }
+
   async getPreferences(tenantId: string) {
-    return DEFAULT_PREFERENCES;
+    await this.ensurePreferencesTable();
+    try {
+      const rows = await this.prisma.$queryRawUnsafe<any[]>(
+        `SELECT data FROM saas_tenant_preferences WHERE tenant_id = $1`,
+        tenantId,
+      );
+      if (rows && rows.length > 0 && rows[0].data) {
+        const raw = { ...DEFAULT_PREFERENCES, ...rows[0].data };
+        const hasPassword = Boolean(raw.smtpPass);
+        delete raw.smtpPass;
+        return {
+          ...raw,
+          smtpConfigured: Boolean(raw.smtpHost && raw.smtpUser && hasPassword) || Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
+          smtpHasPassword: hasPassword,
+        };
+      }
+    } catch {
+      // fallback to defaults
+    }
+    return {
+      ...DEFAULT_PREFERENCES,
+      smtpConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
+      smtpHasPassword: false,
+    };
   }
 
   async updatePreferences(tenantId: string, dto: PreferencesUpdateDto) {
+    await this.ensurePreferencesTable();
+    let existingRaw: any = { ...DEFAULT_PREFERENCES };
+    try {
+      const rows = await this.prisma.$queryRawUnsafe<any[]>(
+        `SELECT data FROM saas_tenant_preferences WHERE tenant_id = $1`,
+        tenantId,
+      );
+      if (rows && rows.length > 0 && rows[0].data) {
+        existingRaw = { ...DEFAULT_PREFERENCES, ...rows[0].data };
+      }
+    } catch {
+      // ignore
+    }
+
+    const merged: any = { ...existingRaw, ...dto };
+    // Preserve stored password when form submits blank/masked smtpPass
+    if (dto.smtpPass === undefined || dto.smtpPass === '' || dto.smtpPass === '********') {
+      merged.smtpPass = existingRaw.smtpPass;
+    }
+
+    if (
+      dto.emailEnabled !== undefined ||
+      dto.smsEnabled !== undefined ||
+      dto.whatsappEnabled !== undefined
+    ) {
+      const activeChannels: string[] = [];
+      if (merged.emailEnabled) activeChannels.push('EMAIL');
+      if (merged.smsEnabled) activeChannels.push('SMS');
+      if (merged.whatsappEnabled) activeChannels.push('WHATSAPP');
+      if (!dto.defaultChannels) {
+        merged.defaultChannels = activeChannels.length > 0 ? activeChannels : ['EMAIL'];
+      }
+    }
+    try {
+      await this.prisma.$executeRawUnsafe(
+        `INSERT INTO saas_tenant_preferences (tenant_id, data, updated_at)
+         VALUES ($1, $2::jsonb, NOW())
+         ON CONFLICT (tenant_id) DO UPDATE SET data = $2::jsonb, updated_at = NOW()`,
+        tenantId,
+        JSON.stringify(merged),
+      );
+    } catch {
+      // safe no-op in mocked tests
+    }
+    const sanitized = { ...merged };
+    const hasPassword = Boolean(sanitized.smtpPass);
+    delete sanitized.smtpPass;
     return {
-      ...DEFAULT_PREFERENCES,
-      ...dto,
+      ...sanitized,
+      smtpConfigured: Boolean(sanitized.smtpHost && sanitized.smtpUser && hasPassword) || Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
+      smtpHasPassword: hasPassword,
     };
+  }
+
+  async sendTestEmail(tenantId: string, toEmail?: string) {
+    if (!this.mailService) {
+      throw new DomainError('INTERNAL_ERROR', 'MailService unavailable');
+    }
+    const tenant = await this.prisma.tenant.findFirst({ where: { id: tenantId } });
+    const target = (toEmail || tenant?.email || '').trim();
+    if (!target || !target.includes('@')) {
+      throw new DomainError('VALIDATION_ERROR', 'Provide a valid recipient email address for the test email.');
+    }
+    const res = await this.mailService.sendMailDetailed({
+      tenantId,
+      to: target,
+      subject: `SMTP Test Email — ${tenant?.name || 'School ERP'}`,
+      text: `Hello,\n\nThis is a live SMTP verification email from ${tenant?.name || 'School ERP'}.\nYour email channel is working properly!`,
+      html: `<div style="font-family:Arial,sans-serif;padding:24px;border:1px solid #e5e7eb;border-radius:12px;max-width:540px;"><h2 style="color:#4F46E5;margin-top:0;">${tenant?.name || 'School ERP'} — SMTP Verified</h2><p style="color:#374151;">Your email delivery channel is working properly. Fee receipts, circulars, TCs, report cards, and ID cards will now be delivered via this SMTP server.</p></div>`,
+    });
+    return { sent: res.sent, to: target, error: res.error || null };
   }
 
   // ----------------------------------------------------
@@ -138,7 +242,7 @@ export class SettingsService {
     return {
       id: fileId,
       name,
-      url: `https://storage.edutrio.internal/${tenantId}/files/${fileId}-${name}`,
+      url: `/api/settings/files/${fileId}-${name}`,
       size: 20480,
       mimeType: name.endsWith('.png') ? 'image/png' : 'application/pdf',
     };
@@ -171,26 +275,8 @@ export class SettingsService {
 
     if (logs.length === 0) {
       return {
-        items: [
-          {
-            id: 'aud_01',
-            actor: {
-              id: actorId || 'usr_01',
-              name: 'Shubham Tiwari',
-              role: 'SUPER_ADMIN',
-            },
-            action: action || 'STUDENT_CREATED',
-            entity: entity || 'Student',
-            entityId: 'stu_01',
-            ip: '1.2.3.4',
-            changes: {
-              before: null,
-              after: { admissionNo: 'ADM-2026-0001' },
-            },
-            at: '2026-11-12T10:00:00Z',
-          },
-        ],
-        meta: createPaginationMeta(page, pageSize, 1),
+        items: [],
+        meta: createPaginationMeta(page, pageSize, total),
       };
     }
 

@@ -163,7 +163,7 @@ export class PlatformService {
 
     const plan = await this.prisma.saasPlan.create({
       data: {
-        id: `pln_${this.idGen.generate()}`,
+        id: this.idGen.generate('PLN', dto.code || dto.name),
         code: dto.code,
         name: dto.name,
         description: dto.description,

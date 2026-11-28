@@ -360,10 +360,10 @@ describe('Phase B6: Fees & Finance Module Suite', () => {
 
       const reminders = await feesService.sendReminders(tenantId, {
         studentIds: ['stu_01', 'stu_02'],
-        channel: 'WHATSAPP',
+        channel: 'EMAIL',
       });
       expect(reminders.sent).toBe(2);
-      expect(reminders.channel).toBe('WHATSAPP');
+      expect(reminders.channel).toBe('EMAIL');
     });
 
     it('computes executive fee landing summary', async () => {

@@ -41,7 +41,11 @@ export class PortalService {
     const items = students.map(s => ({
       id: s.id,
       name: s.fullName,
+      classId: s.classId,
+      sectionId: s.sectionId,
       className: s.className,
+      sectionName: s.sectionName,
+      admissionNo: s.admissionNo,
       photoUrl: s.photoUrl ?? null,
     }));
 
@@ -74,12 +78,8 @@ export class PortalService {
       orderBy: { dueDate: 'asc' },
     });
 
-    let nextDueDate = '2026-12-10';
-    let nextDueAmount = 1500;
-    if (unpaidLines.length > 0) {
-      nextDueDate = unpaidLines[0].dueDate;
-      nextDueAmount = Number(unpaidLines[0].amount) - Number(unpaidLines[0].paid);
-    }
+    let nextDueDate = unpaidLines.length > 0 ? unpaidLines[0].dueDate : '';
+    let nextDueAmount = unpaidLines.length > 0 ? Number(unpaidLines[0].amount) - Number(unpaidLines[0].paid) : 0;
 
     // Latest exam result
     const latestMarks = await this.prisma.saasExamMarks.findFirst({
@@ -87,29 +87,32 @@ export class PortalService {
       orderBy: { createdAt: 'desc' },
     });
 
-    let latestResult = {
-      examName: 'Unit Test 1',
-      percentage: 88,
-    };
-
+    let latestResult: { examName: string; percentage: number } | null = null;
     if (latestMarks) {
       const exam = await this.prisma.saasExam.findFirst({
         where: { id: latestMarks.examId, tenantId },
       });
       latestResult = {
-        examName: exam ? exam.name : 'Unit Test 1',
-        percentage: Number((latestMarks as any).percentage ?? latestMarks.marks) || 88,
+        examName: exam ? exam.name : 'Latest Exam',
+        percentage: Number((latestMarks as any).percentage ?? latestMarks.marks ?? 0),
       };
     }
 
-    // Timetable today
-    const timetableToday = [
-      {
-        period: 'Period 1',
-        subject: 'Mathematics',
-        teacher: 'Anita Verma',
-      },
-    ];
+    // Timetable today from Postgres (graceful empty check for partial test doubles)
+    const dayJs = this.clock.now().getDay();
+    const dayOfWeek = dayJs === 0 ? 7 : dayJs;
+    const [periods, entries] = await Promise.all([
+      this.prisma.saasPeriod?.findMany({ where: { tenantId }, orderBy: { order: 'asc' } }) ?? Promise.resolve([]),
+      this.prisma.saasTimetableEntry?.findMany({
+        where: { tenantId, classId: student.classId, sectionId: student.sectionId, dayOfWeek },
+      }) ?? Promise.resolve([]),
+    ]);
+    const periodMap = new Map((periods as any[]).map((p) => [p.id, p]));
+    const timetableToday = (entries as any[]).map((e) => ({
+      period: periodMap.get(e.periodId)?.name || e.periodId,
+      subject: e.subjectName,
+      teacher: e.teacherName,
+    }));
 
     // Notices
     const noticesList = await this.prisma.saasNotice.findMany({
@@ -118,36 +121,32 @@ export class PortalService {
       take: 5,
     });
 
-    const notices = noticesList.length > 0
-      ? noticesList.map(n => ({
-          id: n.id,
-          title: n.title,
-          sentAt: n.publishedAt ? n.publishedAt.toISOString() : n.createdAt.toISOString(),
-        }))
-      : [
-          {
-            id: 'ntc_01',
-            title: 'Annual Day Rehearsal',
-            sentAt: '2026-11-12T10:00:00Z',
-          },
-        ];
+    const notices = noticesList.map((n) => ({
+      id: n.id,
+      title: n.title,
+      body: n.body,
+      sentAt: n.publishedAt ? n.publishedAt.toISOString() : n.createdAt.toISOString(),
+    }));
 
     return {
       student: {
         id: student.id,
         name: student.fullName,
+        classId: student.classId,
+        sectionId: student.sectionId,
         className: student.className,
+        sectionName: student.sectionName,
       },
       attendance: {
-        monthPercent: Number(student.attendancePercent) || 94.5,
-        todayStatus: todayAtt ? todayAtt.status : 'PRESENT',
+        monthPercent: Number(student.attendancePercent || 0),
+        todayStatus: todayAtt ? todayAtt.status : 'NOT_MARKED',
       },
       fees: {
-        totalDue: Number(student.feeDue) || 4500,
+        totalDue: Number(student.feeDue || 0),
         nextDueDate,
         nextDueAmount,
       },
-      latestResult,
+      latestResult: latestResult || { examName: 'No published exam yet', percentage: 0 },
       timetableToday,
       notices,
     };
@@ -178,22 +177,21 @@ export class PortalService {
     });
 
     const marks: Record<string, string> = {};
-    if (records.length > 0) {
-      for (const rec of records) {
-        marks[rec.date] = rec.status;
-      }
-    } else {
-      // Default sample marks for current month
-      marks[`${month}-02`] = 'PRESENT';
-      marks[`${month}-03`] = 'ABSENT';
-      marks[`${month}-04`] = 'PRESENT';
-      marks[`${month}-05`] = 'PRESENT';
+    for (const rec of records) {
+      marks[rec.date] = rec.status;
     }
+
+    const totalMarked = records.length;
+    const presentCount = records.filter((r) => r.status === 'PRESENT' || r.status === 'LATE' || r.status === 'HALF_DAY').length;
+    const computedPercent =
+      totalMarked > 0
+        ? Math.round((presentCount / totalMarked) * 1000) / 10
+        : Number(student.attendancePercent || 0);
 
     return {
       month,
       marks,
-      percent: Number(student.attendancePercent) || 94.5,
+      percent: computedPercent,
     };
   }
 
@@ -242,7 +240,7 @@ export class PortalService {
     }));
 
     return {
-      totalDue: Number(student.feeDue) || 4500,
+      totalDue: Number(student.feeDue || 0),
       lines: mappedLines,
       payments: mappedPayments,
     };
@@ -283,21 +281,11 @@ export class PortalService {
         items.push({
           examId: exam.id,
           examName: exam.name,
-          percentage: Number((marks as any).percentage ?? marks.marks) || 90,
-          grade: marks.grade || 'A1',
+          percentage: Number((marks as any).percentage ?? marks.marks ?? 0),
+          grade: marks.grade || '',
           publishedAt: exam.updatedAt.toISOString(),
         });
       }
-    }
-
-    if (items.length === 0) {
-      items.push({
-        examId: 'exm_01',
-        examName: 'Half Yearly 2026',
-        percentage: 90,
-        grade: 'A1',
-        publishedAt: '2026-12-20T10:00:00Z',
-      });
     }
 
     return { items };
@@ -321,7 +309,7 @@ export class PortalService {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
 
-    const leaveId = this.idGen.generate('sle');
+    const leaveId = await this.idGen.nextId('SLE', tenantId);
 
     const leave = await this.prisma.saasStudentLeave.create({
       data: {
@@ -337,7 +325,7 @@ export class PortalService {
     });
 
     // Create a pending approval record as well
-    const approvalId = this.idGen.generate('apr');
+    const approvalId = await this.idGen.nextId('APR', tenantId);
     await this.prisma.saasApproval.create({
       data: {
         id: approvalId,

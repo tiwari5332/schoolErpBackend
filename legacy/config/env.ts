@@ -30,4 +30,8 @@ export const env = {
     .filter(Boolean),
 };
 
+<<<<<<< Updated upstream
 export const ALLOWED_ORIGINS = ["https://myschoolapp.com", "https://admin.myschoolapp.com", "http://localhost:3000", "http://localhost:5173", "https://webbackendschoolerp.vercel.app"]
+=======
+export const ALLOWED_ORIGINS = ["https://myschoolapp.com", "https://admin.myschoolapp.com", "http://localhost:3000", "http://localhost:5173/", "https://admin-edutrio.vercel.app/", "https://admin-edutrio.vercel.app", "http://localhost:5173/"]
+>>>>>>> Stashed changes

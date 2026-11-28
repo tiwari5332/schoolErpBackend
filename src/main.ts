@@ -1,3 +1,4 @@
+<<<<<<< Updated upstream
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, NestFastifyApplication } from '@nestjs/platform-fastify';
 import helmet from '@fastify/helmet';
@@ -11,6 +12,11 @@ import path from 'path';
 
 import { AppModule } from './app.module';
 import { env } from './config/env.config';
+=======
+import { env } from './config/env.config';
+import { Logger } from '@nestjs/common';
+import { bootstrapServer } from './server';
+>>>>>>> Stashed changes
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
