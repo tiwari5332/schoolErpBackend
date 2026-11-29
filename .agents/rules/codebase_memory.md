@@ -37,7 +37,7 @@ always_on: true
   1. `jwtAuthFilter` parses Bearer JWT -> sets principal in context.
   2. `tenantInterceptor` enforces tenant context.
   3. `hasPermission` middleware evaluates required permission codes.
-- **Roles & RBAC**: `SUPER_ADMIN`, `ADMIN`, `TEACHER`, `PARENT`.
+- **Roles & RBAC**: `SUPER_ADMIN`, `ADMIN`, `TEACHER`, `PARENT`. 2FA (Google Authenticator TOTP) is optional for all roles including Admins: admins without 2FA log in normally and can enable, disable, or reset 2FA from profile settings (`/auth/2fa/*`).
 - **Single-Session**: `AuthSession` active status enforced on login.
 
 ---

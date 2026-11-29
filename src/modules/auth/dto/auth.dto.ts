@@ -82,3 +82,60 @@ export const AcceptInviteSchema = z.object({
 
 export type AcceptInviteDto = z.infer<typeof AcceptInviteSchema>;
 
+export const TwoFactorVerifyOtpSchema = z.object({
+  otp: z.string().min(6, '6-digit OTP is required').max(10),
+});
+
+export type TwoFactorVerifyOtpDto = z.infer<typeof TwoFactorVerifyOtpSchema>;
+
+export const TwoFactorChallengeStartSchema = z.object({
+  challengeToken: z.string().min(1, 'challengeToken is required'),
+});
+
+export type TwoFactorChallengeStartDto = z.infer<typeof TwoFactorChallengeStartSchema>;
+
+export const TwoFactorChallengeOtpSchema = z.object({
+  challengeToken: z.string().min(1, 'challengeToken is required'),
+  otp: z.string().min(6, '6-digit OTP is required').max(10),
+});
+
+export type TwoFactorChallengeOtpDto = z.infer<typeof TwoFactorChallengeOtpSchema>;
+
+export const TwoFactorChallengeRecoverySchema = z.object({
+  challengeToken: z.string().min(1, 'challengeToken is required'),
+  recoveryCode: z.string().min(6, 'Recovery code is required'),
+});
+
+export type TwoFactorChallengeRecoveryDto = z.infer<typeof TwoFactorChallengeRecoverySchema>;
+
+export const TwoFactorDisableSchema = z.object({
+  password: z.string().min(1, 'Current password is required'),
+  otp: z.string().min(6, '6-digit OTP is required').max(10),
+});
+
+export type TwoFactorDisableDto = z.infer<typeof TwoFactorDisableSchema>;
+
+export const TwoFactorResetSchema = z.object({
+  password: z.string().min(1, 'Current password is required'),
+});
+
+export type TwoFactorResetDto = z.infer<typeof TwoFactorResetSchema>;
+
+export const TwoFactorRecoveryRequestSchema = z.object({
+  identifier: z.string().min(1, 'Email or mobile number is required'),
+  password: z.string().min(1, 'Password is required'),
+  tenantSlug: z.string().optional(),
+  tenantId: z.string().optional(),
+  reason: z.string().min(5, 'Please provide a brief reason for recovery'),
+});
+
+export type TwoFactorRecoveryRequestDto = z.infer<typeof TwoFactorRecoveryRequestSchema>;
+
+export const TwoFactorRecoveryDecisionSchema = z.object({
+  decision: z.enum(['APPROVED', 'REJECTED']),
+  reviewNote: z.string().optional(),
+});
+
+export type TwoFactorRecoveryDecisionDto = z.infer<typeof TwoFactorRecoveryDecisionSchema>;
+
+

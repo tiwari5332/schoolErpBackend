@@ -42,6 +42,8 @@ export const EnvSchema = z.object({
   JWT_SECRET: z.string().min(16, 'JWT_SECRET must be at least 16 characters'),
   JWT_ACCESS_EXPIRES_IN: z.string().default('15m'),
   JWT_REFRESH_EXPIRES_IN: z.string().default('30d'),
+  TWO_FACTOR_ENCRYPTION_KEY: z.string().optional(),
+  TWO_FACTOR_ISSUER: z.string().default('EduTrio School ERP'),
   APP_TIMEZONE: z.string().default('Asia/Kolkata'),
   CORS_ORIGINS: z.string().default('*'),
   STORAGE_ENDPOINT: z.string().default('localhost'),

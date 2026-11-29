@@ -11,6 +11,7 @@ import { IdGenerator } from './id.generator';
 export class IdMigrationService implements OnModuleInit {
   private readonly logger = new Logger(IdMigrationService.name);
   private static readonly READABLE_PATTERN = /^[A-Z0-9]{2,8}-[A-Z0-9]{2,6}-\d{4,}$/;
+  private existingTables = new Set<string>();
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -40,6 +41,12 @@ export class IdMigrationService implements OnModuleInit {
           last_val INTEGER NOT NULL DEFAULT 0
         );
       `);
+
+      const tableRows: Array<{ table_name: string }> = await this.prisma.$queryRawUnsafe(
+        `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`,
+      );
+      this.existingTables = new Set((tableRows || []).map((r) => r.table_name));
+      if (!this.existingTables.has('tenants')) return;
 
       const tenants: Array<{ id: string; slug: string; name: string }> = await this.prisma.$queryRawUnsafe(
         `SELECT id, slug, name FROM tenants`,
@@ -113,6 +120,12 @@ export class IdMigrationService implements OnModuleInit {
   }
 
   private async safeExec(sql: string, ...params: any[]) {
+    if (this.existingTables.size > 0) {
+      const m = sql.trim().match(/^(?:UPDATE|DELETE\s+FROM|INSERT\s+INTO)\s+([a-zA-Z0-9_]+)/i);
+      if (m && !this.existingTables.has(m[1])) {
+        return;
+      }
+    }
     try {
       await this.prisma.$executeRawUnsafe(sql, ...params);
     } catch {
@@ -120,15 +133,17 @@ export class IdMigrationService implements OnModuleInit {
     }
   }
 
-  private async syncSequence(tenantId: string, entity: string, count: number) {
+  private async syncSequence(tenantId: string, schoolCode: string, entity: string, count: number) {
     if (count <= 0) return;
-    await this.safeExec(
-      `INSERT INTO saas_id_sequences (seq_key, last_val)
-       VALUES ($1, $2)
-       ON CONFLICT (seq_key) DO UPDATE SET last_val = GREATEST(saas_id_sequences.last_val, $2)`,
-      `${tenantId}:${entity}`,
-      count,
-    );
+    for (const seqKey of [`${tenantId}:${entity}`, `${schoolCode}:${entity}`]) {
+      await this.safeExec(
+        `INSERT INTO saas_id_sequences (seq_key, last_val)
+         VALUES ($1, $2)
+         ON CONFLICT (seq_key) DO UPDATE SET last_val = GREATEST(saas_id_sequences.last_val, $2)`,
+        seqKey,
+        count,
+      );
+    }
   }
 
   private extractMaxSeq(rows: Array<{ id: string }>, prefix: string): number {
@@ -156,7 +171,11 @@ export class IdMigrationService implements OnModuleInit {
         );
       if (Array.isArray(classes) && classes.some((c) => this.needsMigration(c.id))) {
         const prefix = `${schoolCode}-CLS`;
-        let seq = this.extractMaxSeq(classes, prefix);
+        const globalPrefixRows: Array<{ id: string }> = await this.prisma.$queryRawUnsafe(
+          `SELECT id FROM school_classes WHERE id LIKE $1`,
+          `${prefix}-%`,
+        );
+        let seq = this.extractMaxSeq(globalPrefixRows, prefix);
         for (const cls of classes) {
           if (!this.needsMigration(cls.id)) continue;
           seq += 1;
@@ -198,7 +217,7 @@ export class IdMigrationService implements OnModuleInit {
           await this.safeExec(`DELETE FROM school_classes WHERE id = $1`, oldId);
           await this.safeExec(`UPDATE school_classes SET name = $1 WHERE id = $2`, cls.name, newId);
         }
-        await this.syncSequence(tenantId, 'CLS', seq);
+        await this.syncSequence(tenantId, schoolCode, 'CLS', seq);
       }
     } catch {
       // Ignore if table not present
@@ -297,6 +316,9 @@ export class IdMigrationService implements OnModuleInit {
     entityCode: string,
     onAfterRename?: (oldId: string, newId: string) => Promise<void>,
   ) {
+    if (this.existingTables.size > 0 && !this.existingTables.has(tableName)) {
+      return;
+    }
     try {
       const rows: Array<{ id: string }> = await this.prisma.$queryRawUnsafe(
         `SELECT id FROM ${tableName} WHERE tenant_id = $1 ORDER BY created_at ASC`,
@@ -305,7 +327,11 @@ export class IdMigrationService implements OnModuleInit {
       if (!Array.isArray(rows) || !rows.some((r) => this.needsMigration(r.id))) return;
 
       const prefix = `${schoolCode}-${entityCode}`;
-      let seq = this.extractMaxSeq(rows, prefix);
+      const globalPrefixRows: Array<{ id: string }> = await this.prisma.$queryRawUnsafe(
+        `SELECT id FROM ${tableName} WHERE id LIKE $1`,
+        `${prefix}-%`,
+      );
+      let seq = this.extractMaxSeq(globalPrefixRows, prefix);
 
       for (const r of rows) {
         if (!this.needsMigration(r.id)) continue;
@@ -321,7 +347,7 @@ export class IdMigrationService implements OnModuleInit {
           await onAfterRename(r.id, newId);
         }
       }
-      await this.syncSequence(tenantId, entityCode, seq);
+      await this.syncSequence(tenantId, schoolCode, entityCode, seq);
     } catch {
       // Ignore tables without created_at or not yet created
     }

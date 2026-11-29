@@ -11,6 +11,7 @@ export interface TokenUserContext {
   tenantId?: string | null;
   roleKey: string;
   permissions: string[];
+  twoFactorVerified?: boolean;
 }
 
 export interface GeneratedTokens {
@@ -40,6 +41,7 @@ export class TokenService {
         roleKey: user.roleKey,
         permissions: user.permissions,
         isPlatformOwner: user.roleKey === 'PLATFORM_OWNER',
+        twoFactorVerified: user.twoFactorVerified ?? true,
       },
       env.JWT_SECRET,
       { expiresIn: '15m' },
@@ -112,6 +114,8 @@ export class TokenService {
       throw new DomainError('TOKEN_EXPIRED', 'Refresh token has expired');
     }
 
+    const user = tokenRecord.user;
+
     // Revoke current token
     await this.prisma.refreshToken.update({
       where: { id: tokenRecord.id },
@@ -134,13 +138,13 @@ export class TokenService {
       },
     });
 
-    const user = tokenRecord.user;
     const permissions = Array.isArray(user.role.permissions) ? (user.role.permissions as string[]) : [];
     const accessToken = this.generateAccessToken({
       id: user.id,
       tenantId: user.tenantId,
       roleKey: user.roleKey,
       permissions,
+      twoFactorVerified: true,
     });
 
     return {

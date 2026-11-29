@@ -1,4 +1,4 @@
-import { Injectable, Optional } from '@nestjs/common';
+import { Injectable, OnModuleInit, Optional } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as argon2 from 'argon2';
 import PDFDocument from 'pdfkit';
@@ -23,7 +23,7 @@ import {
 } from './dto/students.dto';
 
 @Injectable()
-export class StudentsService {
+export class StudentsService implements OnModuleInit {
   private readonly idCardBatchCache = new Map<string, { tenantId: string; buffer: Buffer; fileName: string; createdAt: number }>();
 
   constructor(
@@ -32,6 +32,71 @@ export class StudentsService {
     private readonly idGen: IdGenerator,
     @Optional() private readonly mailService?: MailService,
   ) {}
+
+  async onModuleInit() {
+    await this.ensureStudentTables();
+  }
+
+  private async ensureStudentTables() {
+    if (!this.prisma?.$executeRawUnsafe) return;
+    try {
+      await this.prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS saas_student_leaves (
+          id VARCHAR(64) PRIMARY KEY,
+          tenant_id VARCHAR(64) NOT NULL,
+          student_id VARCHAR(64) NOT NULL,
+          applied_by VARCHAR(64) NOT NULL,
+          from_date VARCHAR(20) NOT NULL,
+          to_date VARCHAR(20) NOT NULL,
+          reason TEXT NOT NULL,
+          status VARCHAR(50) NOT NULL DEFAULT 'PENDING',
+          decided_by VARCHAR(64),
+          decided_at TIMESTAMP(3),
+          decision_note TEXT,
+          created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+      `);
+      await this.prisma.$executeRawUnsafe(`
+        CREATE INDEX IF NOT EXISTS idx_saas_student_leaves_tenant_student ON saas_student_leaves(tenant_id, student_id);
+      `);
+      await this.prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS saas_student_enrollments (
+          id VARCHAR(64) PRIMARY KEY,
+          tenant_id VARCHAR(64) NOT NULL,
+          student_id VARCHAR(64) NOT NULL,
+          session_id VARCHAR(64) NOT NULL,
+          session_name VARCHAR(100) NOT NULL,
+          class_id VARCHAR(64) NOT NULL,
+          class_name VARCHAR(100) NOT NULL,
+          section_id VARCHAR(64) NOT NULL,
+          section_name VARCHAR(50) NOT NULL,
+          roll_no VARCHAR(20),
+          status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
+          promoted_at TIMESTAMP(3),
+          created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+      `);
+      await this.prisma.$executeRawUnsafe(`
+        CREATE INDEX IF NOT EXISTS idx_saas_student_enrollments_tenant_student ON saas_student_enrollments(tenant_id, student_id);
+      `);
+      await this.prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS saas_student_files (
+          id VARCHAR(64) PRIMARY KEY,
+          tenant_id VARCHAR(64) NOT NULL,
+          student_id VARCHAR(64) NOT NULL,
+          type VARCHAR(50) NOT NULL,
+          name VARCHAR(255) NOT NULL,
+          url TEXT NOT NULL,
+          size INTEGER NOT NULL DEFAULT 0,
+          mime_type VARCHAR(100),
+          uploaded_by VARCHAR(64),
+          created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+      `);
+    } catch {
+      // Ignore in mocked/unreachable DB environments
+    }
+  }
 
   private formatStudent(s: any) {
     const ext = (s.extendedProfile && typeof s.extendedProfile === 'object') ? (s.extendedProfile as Record<string, any>) : {};
@@ -625,11 +690,11 @@ export class StudentsService {
       this.prisma.saasStudentEnrollment?.findMany({
         where: { tenantId, studentId },
         orderBy: { createdAt: 'desc' },
-      }) ?? Promise.resolve([]),
+      })?.catch(() => []) ?? Promise.resolve([]),
       this.prisma.saasStudentLeave?.findMany({
         where: { tenantId, studentId },
         orderBy: { createdAt: 'desc' },
-      }) ?? Promise.resolve([]),
+      })?.catch(() => []) ?? Promise.resolve([]),
     ]);
 
     const present = attRecords.filter((a: any) => a.status === 'PRESENT').length;

@@ -3,6 +3,7 @@ import argon2 from 'argon2';
 import crypto from 'crypto';
 import { AuthRepository } from './auth.repository';
 import { TokenService } from './token.service';
+import { TwoFactorService } from './two-factor.service';
 import { MailService } from '../../infra/mail/mail.service';
 import { Clock } from '../../common/clock';
 import { IdGenerator } from '../../common/id.generator';
@@ -27,6 +28,7 @@ export class AuthService {
     private readonly clock: Clock,
     private readonly idGen: IdGenerator,
     @Optional() private readonly mailService?: MailService,
+    @Optional() private readonly twoFactorService?: TwoFactorService,
   ) { }
 
   private sanitizeUser(user: any) {
@@ -42,6 +44,8 @@ export class AuthService {
       status: user.status,
       linkedStaffId: user.linkedStaffId || null,
       linkedStudentIds: Array.isArray(user.linkedStudentIds) ? user.linkedStudentIds : [],
+      twoFactorEnabled: Boolean(user.twoFactorEnabled),
+      twoFactorPolicy: 'OPTIONAL',
       lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
       createdAt: user.createdAt.toISOString(),
     };
@@ -126,6 +130,28 @@ export class AuthService {
 
     if (tenant && tenant.status === 'SUSPENDED') {
       throw new DomainError('SUBSCRIPTION_EXPIRED', 'Tenant subscription is suspended');
+    }
+
+    // 2FA enforcement BEFORE issuing any access/refresh tokens (when enabled on the account)
+    if (this.twoFactorService) {
+      const has2FAEnabled = Boolean(user.twoFactorEnabled && user.twoFactorSecretEncrypted);
+
+      if (has2FAEnabled) {
+        const challenge = await this.twoFactorService.createLoginChallenge(
+          user,
+          'LOGIN_OTP',
+          Boolean(dto.rememberMe),
+        );
+        return {
+          requiresTwoFactor: true,
+          requiresTwoFactorSetup: false,
+          challengeToken: challenge.challengeToken,
+          expiresIn: challenge.expiresIn,
+          twoFactorPolicy: 'OPTIONAL',
+          user: this.sanitizeUser(user),
+          tenant: this.sanitizeTenant(tenant),
+        };
+      }
     }
 
     await this.repo.updateLastLogin(user.id);

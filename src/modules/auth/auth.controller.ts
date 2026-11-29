@@ -5,11 +5,13 @@ import {
   Put,
   Body,
   Query,
+  Param,
   Headers,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
 import { AuthService } from './auth.service';
+import { TwoFactorService } from './two-factor.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
@@ -21,6 +23,14 @@ import {
   ResetPasswordSchema,
   ChangePasswordSchema,
   UpdateProfileSchema,
+  TwoFactorVerifyOtpSchema,
+  TwoFactorChallengeStartSchema,
+  TwoFactorChallengeOtpSchema,
+  TwoFactorChallengeRecoverySchema,
+  TwoFactorDisableSchema,
+  TwoFactorResetSchema,
+  TwoFactorRecoveryRequestSchema,
+  TwoFactorRecoveryDecisionSchema,
   LoginDto,
   RefreshTokenDto,
   LogoutDto,
@@ -28,6 +38,14 @@ import {
   ResetPasswordDto,
   ChangePasswordDto,
   UpdateProfileDto,
+  TwoFactorVerifyOtpDto,
+  TwoFactorChallengeStartDto,
+  TwoFactorChallengeOtpDto,
+  TwoFactorChallengeRecoveryDto,
+  TwoFactorDisableDto,
+  TwoFactorResetDto,
+  TwoFactorRecoveryRequestDto,
+  TwoFactorRecoveryDecisionDto,
 } from './dto/auth.dto';
 import { DomainError } from '../../common/domain.error';
 
@@ -45,7 +63,10 @@ function validate<T>(schema: any, data: unknown): T {
 
 @Controller()
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly authService: AuthService,
+    private readonly twoFactorService: TwoFactorService,
+  ) {}
 
   @Public()
   @Get('/auth/tenants')
@@ -181,6 +202,117 @@ export class AuthController {
   ) {
     const dto = validate<UpdateProfileDto>(UpdateProfileSchema, body);
     return this.authService.updateProfile(user.userId, dto);
+  }
+
+  // ----------------------------------------------------
+  // ROLE-BASED GOOGLE AUTHENTICATOR 2FA ENDPOINTS
+  // ----------------------------------------------------
+
+  @Get('/auth/2fa/status')
+  async getTwoFactorStatus(@CurrentUser() user: CurrentUserPayload) {
+    return this.twoFactorService.getStatus(user.userId);
+  }
+
+  @Post('/auth/2fa/enroll/start')
+  @HttpCode(HttpStatus.OK)
+  async startTwoFactorEnrollment(@CurrentUser() user: CurrentUserPayload) {
+    return this.twoFactorService.startEnrollment(user.userId);
+  }
+
+  @Post('/auth/2fa/enroll/verify')
+  @HttpCode(HttpStatus.OK)
+  async verifyTwoFactorEnrollment(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<TwoFactorVerifyOtpDto>(TwoFactorVerifyOtpSchema, body);
+    return this.twoFactorService.verifyEnrollment(user.userId, dto.otp);
+  }
+
+  @Post('/auth/2fa/disable')
+  @HttpCode(HttpStatus.OK)
+  async disableTwoFactor(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<TwoFactorDisableDto>(TwoFactorDisableSchema, body);
+    return this.twoFactorService.disableTwoFactor(user.userId, dto.password, dto.otp);
+  }
+
+  @Post('/auth/2fa/reset')
+  @HttpCode(HttpStatus.OK)
+  async resetStaffTwoFactor(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<TwoFactorResetDto>(TwoFactorResetSchema, body);
+    return this.twoFactorService.resetStaffAuthenticator(user.userId, dto.password);
+  }
+
+  @Post('/auth/2fa/recovery-codes/regenerate')
+  @HttpCode(HttpStatus.OK)
+  async regenerateRecoveryCodes(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<TwoFactorDisableDto>(TwoFactorDisableSchema, body);
+    return this.twoFactorService.regenerateRecoveryCodes(user.userId, dto.password, dto.otp);
+  }
+
+  @Public()
+  @Post('/auth/2fa/challenge/enroll/start')
+  @HttpCode(HttpStatus.OK)
+  async startChallengeEnrollment(@Body() body: unknown) {
+    const dto = validate<TwoFactorChallengeStartDto>(TwoFactorChallengeStartSchema, body);
+    return this.twoFactorService.startEnrollmentFromChallenge(dto.challengeToken);
+  }
+
+  @Public()
+  @Post('/auth/2fa/challenge/enroll/verify')
+  @HttpCode(HttpStatus.OK)
+  async verifyChallengeEnrollment(@Body() body: unknown) {
+    const dto = validate<TwoFactorChallengeOtpDto>(TwoFactorChallengeOtpSchema, body);
+    return this.twoFactorService.verifyEnrollmentFromChallenge(dto.challengeToken, dto.otp);
+  }
+
+  @Public()
+  @Post('/auth/2fa/challenge/verify-otp')
+  @HttpCode(HttpStatus.OK)
+  async verifyChallengeOtp(@Body() body: unknown) {
+    const dto = validate<TwoFactorChallengeOtpDto>(TwoFactorChallengeOtpSchema, body);
+    return this.twoFactorService.verifyLoginOtp(dto.challengeToken, dto.otp);
+  }
+
+  @Public()
+  @Post('/auth/2fa/challenge/verify-recovery')
+  @HttpCode(HttpStatus.OK)
+  async verifyChallengeRecoveryCode(@Body() body: unknown) {
+    const dto = validate<TwoFactorChallengeRecoveryDto>(TwoFactorChallengeRecoverySchema, body);
+    return this.twoFactorService.verifyLoginRecoveryCode(dto.challengeToken, dto.recoveryCode);
+  }
+
+  @Public()
+  @Post('/auth/2fa/recovery-requests')
+  @HttpCode(HttpStatus.CREATED)
+  async submitRecoveryRequest(@Body() body: unknown) {
+    const dto = validate<TwoFactorRecoveryRequestDto>(TwoFactorRecoveryRequestSchema, body);
+    return this.twoFactorService.submitRecoveryRequest(dto);
+  }
+
+  @Get('/auth/2fa/recovery-requests')
+  async listRecoveryRequests(@CurrentUser() user: CurrentUserPayload) {
+    return this.twoFactorService.listRecoveryRequests(user);
+  }
+
+  @Post('/auth/2fa/recovery-requests/:id/decision')
+  @HttpCode(HttpStatus.OK)
+  async decideRecoveryRequest(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<TwoFactorRecoveryDecisionDto>(TwoFactorRecoveryDecisionSchema, body);
+    return this.twoFactorService.decideRecoveryRequest(user, id, dto.decision, dto.reviewNote);
   }
 }
 

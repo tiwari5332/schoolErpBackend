@@ -167,10 +167,10 @@ export class IdGenerator {
       ? await this.resolveSchoolCode(tenantId, schoolCodeOverride)
       : '';
 
-    const seqKey = tenantId
-      ? `${tenantId}:${entity}`
-      : schoolCode
+    const seqKey = schoolCode
       ? `${schoolCode}:${entity}`
+      : tenantId
+      ? `${tenantId}:${entity}`
       : `GLOBAL:${entity}`;
 
     let seq = 0;
