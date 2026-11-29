@@ -8,7 +8,7 @@ ALTER TABLE "users"
   ADD COLUMN IF NOT EXISTS "two_factor_enabled_at" TIMESTAMP(3);
 
 CREATE TABLE IF NOT EXISTS "two_factor_recovery_codes" (
-  "id" VARCHAR(64) NOT NULL,
+  "id" UUID NOT NULL,
   "user_id" VARCHAR(64) NOT NULL,
   "code_hash" VARCHAR(255) NOT NULL,
   "used_at" TIMESTAMP(3),
@@ -22,7 +22,7 @@ CREATE INDEX IF NOT EXISTS "two_factor_recovery_codes_user_id_idx" ON "two_facto
 CREATE INDEX IF NOT EXISTS "two_factor_recovery_codes_user_id_code_hash_idx" ON "two_factor_recovery_codes"("user_id", "code_hash");
 
 CREATE TABLE IF NOT EXISTS "two_factor_challenges" (
-  "id" VARCHAR(64) NOT NULL,
+  "id" UUID NOT NULL,
   "user_id" VARCHAR(64) NOT NULL,
   "tenant_id" VARCHAR(64),
   "purpose" VARCHAR(32) NOT NULL,
@@ -40,7 +40,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS "two_factor_challenges_token_hash_key" ON "two
 CREATE INDEX IF NOT EXISTS "two_factor_challenges_user_id_idx" ON "two_factor_challenges"("user_id");
 
 CREATE TABLE IF NOT EXISTS "two_factor_recovery_requests" (
-  "id" VARCHAR(64) NOT NULL,
+  "id" UUID NOT NULL,
   "target_user_id" VARCHAR(64) NOT NULL,
   "initiated_by_user_id" VARCHAR(64),
   "tenant_id" VARCHAR(64),

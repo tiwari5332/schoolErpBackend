@@ -2,7 +2,7 @@ import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import crypto from 'crypto';
 import argon2 from 'argon2';
 import QRCode from 'qrcode';
-import { generateSecret, generateURI, verifySync } from 'otplib';
+import { generateSecret, generateURI, verifySync } from '../../common/totp';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { RedisService } from '../../infra/cache/redis.service';
 import { IdGenerator } from '../../common/id.generator';
@@ -34,7 +34,7 @@ export class TwoFactorService implements OnModuleInit {
     private readonly idGen: IdGenerator,
     private readonly tokenService: TokenService,
     @Optional() private readonly redis?: RedisService,
-  ) {}
+  ) { }
 
   async onModuleInit() {
     await this.ensureTwoFactorSchema();
@@ -227,7 +227,7 @@ export class TwoFactorService implements OnModuleInit {
 
     await this.prisma.twoFactorChallenge.create({
       data: {
-        id: this.idGen.generate('TFC' as any),
+
         userId: user.id,
         tenantId: user.tenantId || null,
         purpose,
@@ -646,13 +646,13 @@ export class TwoFactorService implements OnModuleInit {
       });
       subscription = sub
         ? {
-            status: sub.status,
-            trialEndsAt: sub.trialEndsAt ? sub.trialEndsAt.toISOString().slice(0, 10) : null,
-          }
+          status: sub.status,
+          trialEndsAt: sub.trialEndsAt ? sub.trialEndsAt.toISOString().slice(0, 10) : null,
+        }
         : {
-            status: user.tenant?.status || 'TRIAL',
-            trialEndsAt: null,
-          };
+          status: user.tenant?.status || 'TRIAL',
+          trialEndsAt: null,
+        };
     }
 
     return {
@@ -679,21 +679,21 @@ export class TwoFactorService implements OnModuleInit {
       },
       tenant: user.tenant
         ? {
-            id: user.tenant.id,
-            name: user.tenant.name,
-            slug: user.tenant.slug,
-            logoUrl: user.tenant.logoUrl || null,
-            brandColor: user.tenant.brandColor || '#4F46E5',
-            board: user.tenant.board || 'CBSE',
-            udiseCode: user.tenant.udiseCode || null,
-            address: user.tenant.address || null,
-            phone: user.tenant.phone || null,
-            email: user.tenant.email,
-            timezone: user.tenant.timezone || 'Asia/Kolkata',
-            currency: user.tenant.currency || 'INR',
-            status: user.tenant.status || 'ACTIVE',
-            createdAt: user.tenant.createdAt.toISOString(),
-          }
+          id: user.tenant.id,
+          name: user.tenant.name,
+          slug: user.tenant.slug,
+          logoUrl: user.tenant.logoUrl || null,
+          brandColor: user.tenant.brandColor || '#4F46E5',
+          board: user.tenant.board || 'CBSE',
+          udiseCode: user.tenant.udiseCode || null,
+          address: user.tenant.address || null,
+          phone: user.tenant.phone || null,
+          email: user.tenant.email,
+          timezone: user.tenant.timezone || 'Asia/Kolkata',
+          currency: user.tenant.currency || 'INR',
+          status: user.tenant.status || 'ACTIVE',
+          createdAt: user.tenant.createdAt.toISOString(),
+        }
         : null,
       permissions,
       subscription,
