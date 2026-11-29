@@ -14,8 +14,14 @@ import {
 
 export const DEFAULT_PREFERENCES = {
   admissionNoFormat: 'ADM-{YYYY}-{SEQ:4}',
+  autoGenerateAdmissionNo: false,
   receiptNoFormat: 'RCPT-{YYYY}-{SEQ:5}',
   attendanceCutoffTime: '10:00',
+  studentAttendancePolicy: {
+    minRequired: 75,
+    alertThreshold: 80,
+    lateMarksHalfDay: 3,
+  },
   lateFeeEnabled: true,
   blockAdmitCardOnDues: false,
   concessionApprovalThresholdPercent: 10,

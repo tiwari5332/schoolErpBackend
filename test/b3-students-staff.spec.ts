@@ -560,5 +560,181 @@ describe('Phase B3: Students & Staff Module Suite', () => {
       const cancelled = mockLeaves.find((l) => l.id === leave2.id);
       expect(cancelled.status).toBe('CANCELLED');
     });
+
+    it('returns default HR settings and supports applying leave directly for a chosen staffId', async () => {
+      const targetStaff = await staffService.createStaff(tenantId, {
+        employeeCode: 'EMP-099',
+        firstName: 'Neha',
+        lastName: 'Verma',
+        gender: 'FEMALE',
+        dob: '1991-03-14',
+        phone: '9876500099',
+        designation: 'Teacher',
+        department: 'Mathematics',
+        joiningDate: '2024-01-10',
+        roleId: 'rol_teacher',
+      });
+
+      const settings = await staffService.getStaffSettings(tenantId);
+      expect(Array.isArray(settings.designations)).toBe(true);
+      expect(Array.isArray(settings.leaveTypes)).toBe(true);
+      expect(settings.workingHours.start).toBeDefined();
+
+      const adminAppliedLeave = await staffService.applyLeave(tenantId, 'usr_admin', {
+        staffId: targetStaff.id,
+        type: 'SICK',
+        fromDate: '2026-08-05',
+        toDate: '2026-08-06',
+        reason: 'Medical checkup',
+      });
+      expect(adminAppliedLeave.staffId).toBe(targetStaff.id);
+      expect(adminAppliedLeave.staffName).toBe('Neha Verma');
+    });
+
+    it('provides role-based salary templates and computes percentage-of-basic components', async () => {
+      const staff = await staffService.createStaff(tenantId, {
+        employeeCode: 'EMP-205',
+        firstName: 'Rakesh',
+        lastName: 'Sharma',
+        gender: 'MALE',
+        dob: '1987-06-12',
+        phone: '9876500205',
+        designation: 'Senior Teacher',
+        department: 'Physics',
+        joiningDate: '2023-05-01',
+        roleId: 'rol_teacher',
+      });
+
+      const templates = await staffService.getSalaryTemplates(tenantId);
+      expect(templates.length).toBeGreaterThanOrEqual(4);
+      expect(templates[0].netSalary).toBeGreaterThan(0);
+
+      const updated = await staffService.updateStaff(tenantId, staff.id, {
+        salaryTemplate: 'Custom PGT Package',
+        salaryConfig: {
+          payType: 'MONTHLY',
+          baseAmount: 40000,
+          components: [
+            { id: 'c1', name: 'HRA', type: 'EARNING', calcType: 'PERCENT_OF_BASIC', value: 40 },
+            { id: 'c2', name: 'Lab Allowance', type: 'EARNING', calcType: 'FIXED', value: 3000 },
+            { id: 'c3', name: 'EPF', type: 'DEDUCTION', calcType: 'PERCENT_OF_BASIC', value: 12 },
+          ],
+        },
+      });
+      // Compact salaryGrade should summarize: Basic 40000 | HRA 16000 | OtherAllow 3000 | PF 4800 | OtherDed 0
+      expect(updated.salaryGrade).toBe('40000|16000|3000|4800|0');
+    });
+
+    it('provides role-based leave templates and calculates dynamic pro-rata LOP & schedule dates in payroll', async () => {
+      const leaveTemplates = await staffService.getLeaveTemplates(tenantId);
+      expect(leaveTemplates.length).toBeGreaterThanOrEqual(4);
+      const probationTpl = leaveTemplates.find((lt) => lt.name.includes('Probation'));
+      expect(probationTpl).toBeDefined();
+
+      // Test schedule info & fixed-day trigger computation via in-memory mock service
+      const scheduleInfo = await staffService.getPayrollSchedule(tenantId);
+      expect(scheduleInfo.payrollConfig.scheduleMode).toBe('MONTH_END');
+      expect(scheduleInfo.nextRunDate).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+
+      // Build isolated prisma mock with SQL capture to test exact dynamic pro-rata & LOP arithmetic
+      const insertedPayloads: any[][] = [];
+      const payrollPrisma: any = {
+        saasStaff: {
+          findMany: vi.fn(async () => [
+            {
+              id: 'stf_prorata',
+              tenantId,
+              employeeCode: 'EMP-900',
+              fullName: 'Ritu Verma',
+              department: 'Science',
+              joiningDate: '2026-11-01',
+              salaryGrade: '20000|5000|0|1000|0', // Gross 25,000, Fixed Ded 1,000
+              status: 'ACTIVE',
+            },
+            {
+              id: 'stf_unconfigured',
+              tenantId,
+              employeeCode: 'EMP-901',
+              fullName: 'Unassigned Staff',
+              department: 'Art',
+              joiningDate: '2026-01-01',
+              salaryGrade: null,
+              status: 'ACTIVE',
+            },
+          ]),
+        },
+        saasLeave: {
+          findMany: vi.fn(async () => [
+            {
+              id: 'lev_unpaid',
+              staffId: 'stf_prorata',
+              type: 'UNPAID',
+              fromDate: '2026-11-10',
+              toDate: '2026-11-10',
+              halfDay: false,
+              days: 1,
+              status: 'APPROVED',
+            },
+          ]),
+        },
+        saasStaffAttendance: {
+          findMany: vi.fn(async () => [
+            { staffId: 'stf_prorata', date: '2026-11-11', status: 'HALF_DAY' },
+            { staffId: 'stf_prorata', date: '2026-11-12', status: 'ABSENT' },
+          ]),
+        },
+        calendarEvent: {
+          findMany: vi.fn(async () => [
+            { startDate: '2026-11-02', endDate: '2026-11-02', title: 'Founder Day' },
+          ]),
+        },
+        $executeRawUnsafe: vi.fn(async () => 1),
+        $queryRawUnsafe: vi.fn(async (sql: string, ...args: any[]) => {
+          if (sql.includes('INSERT INTO saas_payroll_runs')) {
+            insertedPayloads.push(args);
+            return [
+              {
+                id: args[0],
+                staff_id: args[2],
+                staff_name: args[3],
+                employee_code: args[4],
+                department: args[5],
+                month: args[6],
+                working_days: args[7],
+                present_days: args[8],
+                leave_days: args[9],
+                lop_days: args[10],
+                basic_salary: args[11],
+                allowances: args[12],
+                gross_salary: args[13],
+                deductions: args[14],
+                net_salary: args[15],
+                breakdown: JSON.parse(args[16]),
+                status: 'GENERATED',
+              },
+            ];
+          }
+          return [];
+        }),
+      };
+
+      const dynamicSvc = new StaffService(payrollPrisma, clock, idGen);
+      const res = await dynamicSvc.generatePayroll(tenantId, { month: '2026-11' });
+
+      // Nov 2026 has 30 days, 5 Sundays (1,8,15,22,29) + 1 Holiday (Nov 2) => 24 working days
+      expect(res.calendar.totalWorkingDays).toBe(24);
+      // Skipped the unconfigured staff instead of generating bogus salary
+      expect(res.skippedUnconfiguredCount).toBe(1);
+      expect(res.generatedCount).toBe(1);
+
+      const item = res.items[0];
+      // LOP = 1 (UNPAID leave Nov 10) + 0.5 (HALF_DAY Nov 11) + 1 (ABSENT Nov 12) = 2.5 days
+      expect(item.lopDays).toBe(2.5);
+      expect(item.presentDays).toBe(21.5);
+      // Net must be strictly less than full month net (24,000) because of 2.5 LOP days
+      expect(item.netSalary).toBeLessThan(24000);
+      expect(item.breakdown.holidayDays).toBe(1);
+      expect(item.breakdown.lopDeduction).toBeGreaterThan(2000);
+    });
   });
 });

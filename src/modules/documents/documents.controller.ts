@@ -171,6 +171,22 @@ export class DocumentsController {
       .send(buffer);
   }
 
+  @Get('/documents/pdf/staff-id-card/:staffId')
+  async downloadStaffIdCardPdf(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('staffId') staffId: string,
+    @Query('templateId') templateId: string | undefined,
+    @Res() reply: FastifyReply,
+  ) {
+    const { buffer, fileName } = await this.documentsService.generateStaffIdCardPdf(user.tenantId, staffId, {
+      templateId,
+    });
+    reply
+      .header('Content-Type', 'application/pdf')
+      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .send(buffer);
+  }
+
   // ─── EMAIL DOCUMENT ENDPOINTS ──────────────────────────────
 
   @Post('/documents/email/fee-receipt/:studentId')
@@ -235,6 +251,19 @@ export class DocumentsController {
     @Body() body: { templateId?: string; toEmail?: string },
   ) {
     return this.documentsService.emailIdCardPdf(user.tenantId, studentId, {
+      templateId: body.templateId,
+      toEmail: body.toEmail,
+    });
+  }
+
+  @Post('/documents/email/staff-id-card/:staffId')
+  @HttpCode(HttpStatus.OK)
+  async emailStaffIdCardPdf(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('staffId') staffId: string,
+    @Body() body: { templateId?: string; toEmail?: string },
+  ) {
+    return this.documentsService.emailStaffIdCardPdf(user.tenantId, staffId, {
       templateId: body.templateId,
       toEmail: body.toEmail,
     });

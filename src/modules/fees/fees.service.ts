@@ -7,6 +7,7 @@ import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
 import {
   FeeCategoryCreateDto,
+  FeeCategoryUpdateDto,
   FeeStructureCreateDto,
   FeeStructureUpdateDto,
   FeeAssignStudentDto,
@@ -18,16 +19,18 @@ import {
   FeeRemindersSendDto,
   FeeOnlineInitiateDto,
   FeeOnlineConfirmDto,
+  StudentFeeTemplateAssignDto,
+  StudentGenerateFeeFromTemplateDto,
 } from './dto/fees.dto';
 
 export const DEFAULT_FEE_CATEGORIES = [
-  { id: 'fcat_tuition', name: 'Tuition Fee', code: 'TUI', description: 'Regular academic tuition' },
-  { id: 'fcat_admission', name: 'Admission Fee', code: 'ADM', description: 'One-time admission charge' },
-  { id: 'fcat_transport', name: 'Transport Fee', code: 'TRN', description: 'Bus and van commute' },
-  { id: 'fcat_exam', name: 'Examination Fee', code: 'EXM', description: 'Term examination assessment' },
-  { id: 'fcat_annual', name: 'Annual Charges', code: 'ANN', description: 'Annual development fee' },
-  { id: 'fcat_library', name: 'Library Fee', code: 'LIB', description: 'Books and media access' },
-  { id: 'fcat_lab', name: 'Laboratory Fee', code: 'LAB', description: 'Science and computer lab equipment' },
+  { id: 'fcat_tuition', name: 'Tuition Fee', code: 'TUI', description: 'Regular academic tuition', categoryType: 'FIXED', defaultAmount: 3000, isOptional: false, isRefundable: false },
+  { id: 'fcat_admission', name: 'Admission Fee', code: 'ADM', description: 'One-time admission charge', categoryType: 'FIXED', defaultAmount: 5000, isOptional: false, isRefundable: false },
+  { id: 'fcat_transport', name: 'Transport Fee', code: 'TRN', description: 'Bus and van commute', categoryType: 'OPTIONAL', defaultAmount: 1500, isOptional: true, isRefundable: false },
+  { id: 'fcat_exam', name: 'Examination Fee', code: 'EXM', description: 'Term examination assessment', categoryType: 'FIXED', defaultAmount: 800, isOptional: false, isRefundable: false },
+  { id: 'fcat_annual', name: 'Annual Charges', code: 'ANN', description: 'Annual development fee', categoryType: 'FIXED', defaultAmount: 2500, isOptional: false, isRefundable: false },
+  { id: 'fcat_library', name: 'Library Fee', code: 'LIB', description: 'Books and media access', categoryType: 'OPTIONAL', defaultAmount: 400, isOptional: true, isRefundable: true },
+  { id: 'fcat_lab', name: 'Laboratory Fee', code: 'LAB', description: 'Science and computer lab equipment', categoryType: 'FIXED', defaultAmount: 600, isOptional: false, isRefundable: false },
 ];
 
 @Injectable()
@@ -49,6 +52,106 @@ export class FeesService {
     return this.clock.now().toISOString().substring(0, 7);
   }
 
+  private async resolveCategoryName(tenantId: string, categoryId: string, fallbackName?: string): Promise<string> {
+    if (fallbackName && fallbackName.trim()) return fallbackName.trim();
+    const cat = await this.prisma.saasFeeCategory.findFirst({
+      where: { id: categoryId, tenantId },
+    });
+    if (cat) return cat.name;
+    const defaultCat = DEFAULT_FEE_CATEGORIES.find((c) => c.id === categoryId);
+    return defaultCat?.name || 'Fee Head';
+  }
+
+  private async resolveFeeHeads(tenantId: string, rawHeads: any[]): Promise<{ heads: any[]; totalAmount: number }> {
+    const baseFixedTotal = rawHeads
+      .filter((h) => (h.calculationType || 'FIXED') === 'FIXED')
+      .reduce((sum, h) => sum + Number(h.amount || 0), 0);
+
+    const resolvedHeads: any[] = [];
+    let totalAmount = 0;
+
+    for (const h of rawHeads) {
+      const name = await this.resolveCategoryName(tenantId, h.categoryId, h.categoryName);
+      const calcType = h.calculationType || (h.isOptional ? 'OPTIONAL' : 'FIXED');
+      let computedAmount = Number(h.amount || 0);
+      if (calcType === 'PERCENT_OF_BASE' && h.percentage !== undefined) {
+        computedAmount = Math.round((baseFixedTotal * Number(h.percentage)) / 100);
+      }
+      resolvedHeads.push({
+        categoryId: h.categoryId,
+        categoryName: name,
+        calculationType: calcType,
+        amount: computedAmount,
+        percentage: h.percentage ?? undefined,
+        isOptional: Boolean(h.isOptional || calcType === 'OPTIONAL'),
+        isDiscountable: h.isDiscountable !== false,
+      });
+      totalAmount += computedAmount;
+    }
+
+    return { heads: resolvedHeads, totalAmount };
+  }
+
+  private computeStudentFeePlanSummary(heads: any[], discountType: string, discountValue: number) {
+    const grossAmount = heads.reduce((sum, h) => sum + Number(h.amount || 0), 0);
+    const discountableGross = heads
+      .filter((h) => h.isDiscountable !== false)
+      .reduce((sum, h) => sum + Number(h.amount || 0), 0);
+
+    let discountAmount = 0;
+    if (discountType === 'PERCENT') {
+      const pct = Math.min(100, Math.max(0, Number(discountValue || 0)));
+      discountAmount = Math.round(((discountableGross || grossAmount) * pct) / 100);
+    } else if (discountType === 'FIXED') {
+      discountAmount = Math.min(grossAmount, Math.max(0, Number(discountValue || 0)));
+    }
+
+    const netAmount = Math.max(0, grossAmount - discountAmount);
+    return { grossAmount, discountAmount, netAmount };
+  }
+
+  private async waterfallApplyConcessionToLines(tenantId: string, studentId: string, concessionTotal: number, explicitLineId?: string) {
+    if (concessionTotal <= 0) return;
+
+    if (explicitLineId) {
+      const line = await this.prisma.saasStudentFeeLine.findFirst({
+        where: { id: explicitLineId, tenantId },
+      });
+      if (line) {
+        const applied = Math.min(concessionTotal, Number(line.balance || 0));
+        const concession = Number(line.concession || 0) + applied;
+        const balance = Math.max(0, Number(line.balance || 0) - applied);
+        await this.prisma.saasStudentFeeLine.update({
+          where: { id: line.id },
+          data: { concession, balance, status: balance === 0 ? 'PAID' : line.status },
+        });
+      }
+      return;
+    }
+
+    const unpaidLines = await this.prisma.saasStudentFeeLine.findMany({
+      where: { tenantId, studentId, balance: { gt: 0 } },
+      orderBy: { dueDate: 'asc' },
+    });
+
+    let remaining = concessionTotal;
+    for (const line of unpaidLines) {
+      if (remaining <= 0) break;
+      const applied = Math.min(remaining, Number(line.balance || 0));
+      const newConcession = Number(line.concession || 0) + applied;
+      const newBalance = Math.max(0, Number(line.balance || 0) - applied);
+      await this.prisma.saasStudentFeeLine.update({
+        where: { id: line.id },
+        data: {
+          concession: newConcession,
+          balance: newBalance,
+          status: newBalance === 0 ? 'PAID' : line.status,
+        },
+      });
+      remaining -= applied;
+    }
+  }
+
   // ----------------------------------------------------
   // CATEGORIES
   // ----------------------------------------------------
@@ -64,11 +167,15 @@ export class FeesService {
     }
 
     return {
-      items: list.map((c) => ({
+      items: list.map((c: any) => ({
         id: c.id,
         name: c.name,
         code: c.code,
         description: c.description || null,
+        categoryType: c.categoryType || 'FIXED',
+        defaultAmount: Number(c.defaultAmount || 0),
+        isOptional: Boolean(c.isOptional),
+        isRefundable: Boolean(c.isRefundable),
       })),
     };
   }
@@ -89,6 +196,10 @@ export class FeesService {
         name: dto.name,
         code: dto.code,
         description: dto.description || null,
+        categoryType: dto.categoryType || 'FIXED',
+        defaultAmount: Number(dto.defaultAmount || 0),
+        isOptional: Boolean(dto.isOptional),
+        isRefundable: Boolean(dto.isRefundable),
       },
     });
 
@@ -97,11 +208,59 @@ export class FeesService {
       name: cat.name,
       code: cat.code,
       description: cat.description || null,
+      categoryType: (cat as any).categoryType || 'FIXED',
+      defaultAmount: Number((cat as any).defaultAmount || 0),
+      isOptional: Boolean((cat as any).isOptional),
+      isRefundable: Boolean((cat as any).isRefundable),
     };
   }
 
+  async updateCategory(tenantId: string, categoryId: string, dto: FeeCategoryUpdateDto) {
+    const existing = await this.prisma.saasFeeCategory.findFirst({
+      where: { id: categoryId, tenantId },
+    });
+    if (!existing) {
+      throw new DomainError('NOT_FOUND', 'Fee category not found');
+    }
+
+    const updated = await this.prisma.saasFeeCategory.update({
+      where: { id: categoryId },
+      data: {
+        ...(dto.name !== undefined ? { name: dto.name } : {}),
+        ...(dto.code !== undefined ? { code: dto.code } : {}),
+        ...(dto.description !== undefined ? { description: dto.description } : {}),
+        ...(dto.categoryType !== undefined ? { categoryType: dto.categoryType } : {}),
+        ...(dto.defaultAmount !== undefined ? { defaultAmount: dto.defaultAmount } : {}),
+        ...(dto.isOptional !== undefined ? { isOptional: dto.isOptional } : {}),
+        ...(dto.isRefundable !== undefined ? { isRefundable: dto.isRefundable } : {}),
+      },
+    });
+
+    return {
+      id: updated.id,
+      name: updated.name,
+      code: updated.code,
+      description: updated.description || null,
+      categoryType: (updated as any).categoryType || 'FIXED',
+      defaultAmount: Number((updated as any).defaultAmount || 0),
+      isOptional: Boolean((updated as any).isOptional),
+      isRefundable: Boolean((updated as any).isRefundable),
+    };
+  }
+
+  async deleteCategory(tenantId: string, categoryId: string) {
+    const existing = await this.prisma.saasFeeCategory.findFirst({
+      where: { id: categoryId, tenantId },
+    });
+    if (!existing) {
+      throw new DomainError('NOT_FOUND', 'Fee category not found');
+    }
+    await this.prisma.saasFeeCategory.delete({ where: { id: categoryId } });
+    return { deleted: true };
+  }
+
   // ----------------------------------------------------
-  // STRUCTURES
+  // STRUCTURES & REUSABLE FEE TEMPLATES
   // ----------------------------------------------------
 
   async getStructures(tenantId: string, classId?: string) {
@@ -118,106 +277,133 @@ export class FeesService {
     });
     const classMap = new Map(classes.map((c) => [c.id, c.name]));
 
-    const items = structures.map((s) => ({
-      id: s.id,
-      name: s.name,
-      classId: s.classId,
-      className: classMap.get(s.classId) || 'Class',
-      frequency: s.frequency,
-      heads: Array.isArray(s.heads) ? s.heads : [],
-      totalAmount: s.totalAmount,
-      dueDate: s.dueDate || null,
-    }));
+    const items = structures.map((s: any) => {
+      const appIds = Array.isArray(s.applicableClassIds) && s.applicableClassIds.length > 0
+        ? s.applicableClassIds
+        : s.classId && s.classId !== 'ALL'
+          ? [s.classId]
+          : [];
+      const classLabel =
+        s.classId === 'ALL'
+          ? 'All Classes'
+          : appIds.length > 1
+            ? `${appIds.length} Classes (${appIds.map((id: string) => classMap.get(id) || id).join(', ')})`
+            : classMap.get(s.classId) || 'Class';
+
+      return {
+        id: s.id,
+        name: s.name,
+        classId: s.classId,
+        className: classLabel,
+        applicableClassIds: appIds,
+        description: s.description || null,
+        frequency: s.frequency,
+        heads: Array.isArray(s.heads) ? s.heads : [],
+        totalAmount: s.totalAmount,
+        dueDate: s.dueDate || null,
+        lateFeePerDay: Number(s.lateFeePerDay || 0),
+        autoGenerateOnAdmission: s.autoGenerateOnAdmission !== false,
+        isDefault: Boolean(s.isDefault),
+      };
+    });
 
     return { items };
   }
 
   async createStructure(tenantId: string, dto: FeeStructureCreateDto) {
     const structureId = await this.idGen.nextId('FSTR', tenantId);
+    const { heads: headsWithNames, totalAmount } = await this.resolveFeeHeads(tenantId, dto.heads);
 
-    // Resolve category names for heads
-    const headsWithNames: any[] = [];
-    let totalAmount = 0;
-
-    for (const h of dto.heads) {
-      let name = 'Fee Head';
-      const cat = await this.prisma.saasFeeCategory.findFirst({
-        where: { id: h.categoryId, tenantId },
-      });
-      if (cat) {
-        name = cat.name;
-      } else {
-        const defaultCat = DEFAULT_FEE_CATEGORIES.find((c) => c.id === h.categoryId);
-        if (defaultCat) name = defaultCat.name;
-      }
-      headsWithNames.push({
-        categoryId: h.categoryId,
-        categoryName: name,
-        amount: h.amount,
-      });
-      totalAmount += h.amount;
-    }
+    const applicableClassIds = Array.isArray(dto.applicableClassIds) && dto.applicableClassIds.length > 0
+      ? dto.applicableClassIds
+      : dto.classId && dto.classId !== 'ALL'
+        ? [dto.classId]
+        : [];
+    const primaryClassId = dto.classId || applicableClassIds[0] || 'ALL';
 
     const structure = await this.prisma.saasFeeStructure.create({
       data: {
         id: structureId,
         tenantId,
         name: dto.name,
-        classId: dto.classId,
+        classId: primaryClassId,
         frequency: dto.frequency || 'MONTHLY',
+        description: dto.description || null,
+        applicableClassIds,
         heads: headsWithNames,
         totalAmount,
         dueDate: dto.dueDate || '10th of every month',
+        lateFeePerDay: Number(dto.lateFeePerDay || 0),
+        autoGenerateOnAdmission: dto.autoGenerateOnAdmission !== false,
+        isDefault: Boolean(dto.isDefault),
       },
     });
 
-    // Auto-generate fee lines for all active students enrolled in this class
-    const students = await this.prisma.saasStudent.findMany({
-      where: { tenantId, classId: dto.classId, status: 'ACTIVE' },
-    });
+    const targetClassIds =
+      primaryClassId === 'ALL'
+        ? (await this.prisma.schoolClass.findMany({ where: { tenantId }, select: { id: true } })).map((c) => c.id)
+        : applicableClassIds;
 
-    const currentPeriod = this.getCurrentMonthString();
-    const dueDate = dto.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(dto.dueDate) ? dto.dueDate : `${currentPeriod}-10`;
+    if (dto.generateInvoicesNow !== false && targetClassIds.length > 0) {
+      const studentsRaw = await this.prisma.saasStudent.findMany({
+        where:
+          targetClassIds.length === 1
+            ? { tenantId, classId: targetClassIds[0], status: 'ACTIVE' }
+            : { tenantId, status: 'ACTIVE' },
+      });
+      const students =
+        targetClassIds.length === 1
+          ? studentsRaw
+          : studentsRaw.filter((s) => targetClassIds.includes(s.classId));
 
-    for (const s of students) {
-      for (const h of headsWithNames) {
-        const lineId = await this.idGen.nextId('FLN', tenantId);
-        await this.prisma.saasStudentFeeLine.create({
+      const currentPeriod = this.getCurrentMonthString();
+      const dueDate = dto.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(dto.dueDate) ? dto.dueDate : `${currentPeriod}-10`;
+
+      for (const s of students) {
+        for (const h of headsWithNames) {
+          if (h.amount <= 0) continue;
+          const lineId = await this.idGen.nextId('FLN', tenantId);
+          await this.prisma.saasStudentFeeLine.create({
+            data: {
+              id: lineId,
+              tenantId,
+              studentId: s.id,
+              structureId,
+              categoryName: h.categoryName,
+              period: currentPeriod,
+              dueDate,
+              amount: h.amount,
+              concession: 0,
+              lateFee: 0,
+              paid: 0,
+              balance: h.amount,
+              status: 'PENDING',
+            },
+          });
+        }
+
+        await this.prisma.saasStudent.update({
+          where: { id: s.id },
           data: {
-            id: lineId,
-            tenantId,
-            studentId: s.id,
-            structureId,
-            categoryName: h.categoryName,
-            period: currentPeriod,
-            dueDate,
-            amount: h.amount,
-            concession: 0,
-            lateFee: 0,
-            paid: 0,
-            balance: h.amount,
-            status: 'PENDING',
+            feeDue: Number(s.feeDue) + totalAmount,
           },
         });
       }
-
-      // Update student total feeDue
-      await this.prisma.saasStudent.update({
-        where: { id: s.id },
-        data: {
-          feeDue: Number(s.feeDue) + totalAmount,
-        },
-      });
     }
 
     return {
       id: structure.id,
       name: structure.name,
       classId: structure.classId,
+      applicableClassIds,
+      description: (structure as any).description || null,
       frequency: structure.frequency,
       heads: headsWithNames,
       totalAmount,
       dueDate: structure.dueDate,
+      lateFeePerDay: Number((structure as any).lateFeePerDay || 0),
+      autoGenerateOnAdmission: (structure as any).autoGenerateOnAdmission !== false,
+      isDefault: Boolean((structure as any).isDefault),
     };
   }
 
@@ -230,31 +416,23 @@ export class FeesService {
     }
 
     const updateData: any = {};
-    if (dto.name) updateData.name = dto.name;
-    if (dto.frequency) updateData.frequency = dto.frequency;
-    if (dto.dueDate) updateData.dueDate = dto.dueDate;
+    if (dto.name !== undefined) updateData.name = dto.name;
+    if (dto.classId !== undefined) updateData.classId = dto.classId;
+    if (dto.applicableClassIds !== undefined) updateData.applicableClassIds = dto.applicableClassIds;
+    if (dto.frequency !== undefined) updateData.frequency = dto.frequency;
+    if (dto.description !== undefined) updateData.description = dto.description;
+    if (dto.dueDate !== undefined) updateData.dueDate = dto.dueDate;
+    if (dto.lateFeePerDay !== undefined) updateData.lateFeePerDay = dto.lateFeePerDay;
+    if (dto.autoGenerateOnAdmission !== undefined) updateData.autoGenerateOnAdmission = dto.autoGenerateOnAdmission;
+    if (dto.isDefault !== undefined) updateData.isDefault = dto.isDefault;
 
     if (dto.heads) {
-      let totalAmount = 0;
-      const headsWithNames: any[] = [];
-      for (const h of dto.heads) {
-        let name = 'Fee Head';
-        const cat = await this.prisma.saasFeeCategory.findFirst({
-          where: { id: h.categoryId, tenantId },
-        });
-        if (cat) name = cat.name;
-        headsWithNames.push({
-          categoryId: h.categoryId,
-          categoryName: name,
-          amount: h.amount,
-        });
-        totalAmount += h.amount;
-      }
+      const { heads: headsWithNames, totalAmount } = await this.resolveFeeHeads(tenantId, dto.heads);
       updateData.heads = headsWithNames;
       updateData.totalAmount = totalAmount;
     }
 
-    const updated = await this.prisma.saasFeeStructure.update({
+    const updated: any = await this.prisma.saasFeeStructure.update({
       where: { id: structureId },
       data: updateData,
     });
@@ -263,10 +441,261 @@ export class FeesService {
       id: updated.id,
       name: updated.name,
       classId: updated.classId,
+      applicableClassIds: Array.isArray(updated.applicableClassIds) ? updated.applicableClassIds : [],
+      description: updated.description || null,
       frequency: updated.frequency,
       heads: Array.isArray(updated.heads) ? updated.heads : [],
       totalAmount: updated.totalAmount,
       dueDate: updated.dueDate,
+      lateFeePerDay: Number(updated.lateFeePerDay || 0),
+      autoGenerateOnAdmission: updated.autoGenerateOnAdmission !== false,
+      isDefault: Boolean(updated.isDefault),
+    };
+  }
+
+  async deleteStructure(tenantId: string, structureId: string) {
+    const existing = await this.prisma.saasFeeStructure.findFirst({
+      where: { id: structureId, tenantId },
+    });
+    if (!existing) {
+      throw new DomainError('NOT_FOUND', 'Fee structure not found');
+    }
+    await this.prisma.saasFeeStructure.delete({ where: { id: structureId } });
+    return { deleted: true };
+  }
+
+  // ----------------------------------------------------
+  // STUDENT 360 FEE TEMPLATE & DISCOUNT PLAN
+  // ----------------------------------------------------
+
+  async getStudentFeeTemplate(tenantId: string, studentId: string) {
+    const student: any = await this.prisma.saasStudent.findFirst({
+      where: { id: studentId, tenantId },
+    });
+    if (!student) {
+      throw new DomainError('NOT_FOUND', 'Student not found');
+    }
+
+    const ext = (student.extendedProfile && typeof student.extendedProfile === 'object') ? student.extendedProfile : {};
+    const savedPlan = ext.feePlan || null;
+    const allStructures = await this.getStructures(tenantId);
+    const matchingClassTemplates = allStructures.items.filter(
+      (st) => st.classId === student.classId || st.classId === 'ALL' || (Array.isArray(st.applicableClassIds) && st.applicableClassIds.includes(student.classId)),
+    );
+
+    const activePlan = savedPlan || (matchingClassTemplates[0]
+      ? {
+          templateId: matchingClassTemplates[0].id,
+          templateName: matchingClassTemplates[0].name,
+          frequency: matchingClassTemplates[0].frequency,
+          dueDate: matchingClassTemplates[0].dueDate,
+          heads: matchingClassTemplates[0].heads,
+          discountType: 'NONE',
+          discountValue: 0,
+          discountReason: '',
+          isInheritedFromClass: true,
+        }
+      : {
+          templateId: null,
+          templateName: 'Custom Fee Structure',
+          frequency: 'MONTHLY',
+          dueDate: '10th of every month',
+          heads: [],
+          discountType: 'NONE',
+          discountValue: 0,
+          discountReason: '',
+          isInheritedFromClass: false,
+        });
+
+    const summary = this.computeStudentFeePlanSummary(
+      Array.isArray(activePlan.heads) ? activePlan.heads : [],
+      activePlan.discountType || 'NONE',
+      Number(activePlan.discountValue || 0),
+    );
+
+    return {
+      studentId: student.id,
+      studentName: student.fullName,
+      classId: student.classId,
+      className: student.className,
+      plan: {
+        ...activePlan,
+        ...summary,
+      },
+      availableTemplates: allStructures.items,
+    };
+  }
+
+  async assignStudentFeeTemplate(tenantId: string, adminUserId: string, studentId: string, dto: StudentFeeTemplateAssignDto) {
+    const student: any = await this.prisma.saasStudent.findFirst({
+      where: { id: studentId, tenantId },
+    });
+    if (!student) {
+      throw new DomainError('NOT_FOUND', 'Student not found');
+    }
+
+    const { heads: resolvedHeads } = await this.resolveFeeHeads(tenantId, dto.heads);
+    let templateName = dto.templateName;
+    if (!templateName && dto.templateId) {
+      const tpl = await this.prisma.saasFeeStructure.findFirst({ where: { id: dto.templateId, tenantId } });
+      if (tpl) templateName = tpl.name;
+    }
+
+    const summary = this.computeStudentFeePlanSummary(
+      resolvedHeads,
+      dto.discountType || 'NONE',
+      Number(dto.discountValue || 0),
+    );
+
+    const feePlan = {
+      templateId: dto.templateId || null,
+      templateName: templateName || 'Custom Fee Structure',
+      frequency: dto.frequency || 'MONTHLY',
+      dueDate: dto.dueDate || '10th of every month',
+      heads: resolvedHeads,
+      discountType: dto.discountType || 'NONE',
+      discountValue: Number(dto.discountValue || 0),
+      discountReason: dto.discountReason || '',
+      ...summary,
+      updatedBy: adminUserId,
+      updatedAt: new Date().toISOString(),
+    };
+
+    const currentExt = (student.extendedProfile && typeof student.extendedProfile === 'object') ? student.extendedProfile : {};
+    await this.prisma.saasStudent.update({
+      where: { id: studentId },
+      data: {
+        extendedProfile: {
+          ...currentExt,
+          feePlan,
+        },
+      },
+    });
+
+    return {
+      studentId,
+      plan: feePlan,
+    };
+  }
+
+  async generateStudentFeesFromTemplate(
+    tenantId: string,
+    userId: string,
+    studentId: string,
+    dto: StudentGenerateFeeFromTemplateDto,
+  ) {
+    const student: any = await this.prisma.saasStudent.findFirst({
+      where: { id: studentId, tenantId },
+    });
+    if (!student) {
+      throw new DomainError('NOT_FOUND', 'Student not found');
+    }
+
+    const currentData = await this.getStudentFeeTemplate(tenantId, studentId);
+    let plan = currentData.plan;
+
+    if (dto.templateId && dto.templateId !== plan.templateId) {
+      const explicitTpl = await this.prisma.saasFeeStructure.findFirst({
+        where: { id: dto.templateId, tenantId },
+      });
+      if (!explicitTpl) {
+        throw new DomainError('NOT_FOUND', 'Selected fee template not found');
+      }
+      const heads = Array.isArray(explicitTpl.heads) ? (explicitTpl.heads as any[]) : [];
+      const summary = this.computeStudentFeePlanSummary(heads, plan.discountType || 'NONE', Number(plan.discountValue || 0));
+      plan = {
+        ...plan,
+        templateId: explicitTpl.id,
+        templateName: explicitTpl.name,
+        heads,
+        ...summary,
+      };
+    }
+
+    const activeHeads = (Array.isArray(plan.heads) ? plan.heads : []).filter((h: any) => Number(h.amount || 0) > 0);
+    if (activeHeads.length === 0) {
+      throw new DomainError('VALIDATION_ERROR', 'No fee heads configured on the student fee structure.');
+    }
+
+    const { grossAmount, discountAmount, netAmount } = this.computeStudentFeePlanSummary(
+      activeHeads,
+      plan.discountType || 'NONE',
+      Number(plan.discountValue || 0),
+    );
+
+    // Distribute student template discount proportionally across discountable heads
+    let remainingDiscount = discountAmount;
+    const discountableHeads = activeHeads.filter((h: any) => h.isDiscountable !== false);
+    const discountableBase = discountableHeads.reduce((s: number, h: any) => s + Number(h.amount || 0), 0);
+
+    const createdLines: any[] = [];
+    for (let i = 0; i < activeHeads.length; i++) {
+      const h = activeHeads[i];
+      const headAmt = Number(h.amount || 0);
+      let headDiscount = 0;
+      if (remainingDiscount > 0 && h.isDiscountable !== false && discountableBase > 0) {
+        const isLastDiscountable = discountableHeads[discountableHeads.length - 1] === h;
+        headDiscount = isLastDiscountable
+          ? Math.min(headAmt, remainingDiscount)
+          : Math.min(headAmt, Math.round((headAmt / discountableBase) * discountAmount));
+        remainingDiscount = Math.max(0, remainingDiscount - headDiscount);
+      }
+
+      const balance = Math.max(0, headAmt - headDiscount);
+      const lineId = await this.idGen.nextId('FLN', tenantId);
+      const created = await this.prisma.saasStudentFeeLine.create({
+        data: {
+          id: lineId,
+          tenantId,
+          studentId,
+          structureId: plan.templateId || null,
+          categoryName: h.categoryName || 'Tuition Fee',
+          period: dto.period,
+          dueDate: dto.dueDate,
+          amount: headAmt,
+          concession: headDiscount,
+          lateFee: 0,
+          paid: 0,
+          balance,
+          status: balance === 0 ? 'PAID' : 'PENDING',
+        },
+      });
+      createdLines.push(created);
+    }
+
+    if (discountAmount > 0 && this.prisma.saasFeeConcession?.create) {
+      const fconId = await this.idGen.nextId('FCON', tenantId);
+      await this.prisma.saasFeeConcession.create({
+        data: {
+          id: fconId,
+          tenantId,
+          studentId,
+          lineId: createdLines[0]?.id || null,
+          amount: discountAmount,
+          reason: plan.discountReason || `Fee plan discount (${plan.templateName})`,
+          status: 'APPROVED',
+          approvedBy: userId,
+          approvedAt: new Date(),
+        },
+      });
+    }
+
+    const updatedFeeDue = Number(student.feeDue || 0) + netAmount;
+    await this.prisma.saasStudent.update({
+      where: { id: studentId },
+      data: { feeDue: updatedFeeDue },
+    });
+
+    return {
+      studentId,
+      period: dto.period,
+      dueDate: dto.dueDate,
+      grossAmount,
+      discountAmount,
+      netBilled: netAmount,
+      newFeeDue: updatedFeeDue,
+      linesCreated: createdLines.length,
+      lines: createdLines,
     };
   }
 
@@ -403,12 +832,23 @@ export class FeesService {
   // PAYMENTS & COLLECTIONS
   // ----------------------------------------------------
 
-  async collectFee(tenantId: string, userId: string, dto: FeeCollectDto) {
+  async collectFee(
+    tenantId: string,
+    userId: string,
+    dto: Omit<FeeCollectDto, 'discountAmount' | 'lateFee'> & { discountAmount?: number; lateFee?: number },
+  ) {
     const student = await this.prisma.saasStudent.findFirst({
       where: { id: dto.studentId, tenantId },
     });
     if (!student) {
       throw new DomainError('NOT_FOUND', 'Student not found');
+    }
+
+    const discountAmount = Math.max(0, Number(dto.discountAmount || 0));
+    const lateFeeAmount = Math.max(0, Number(dto.lateFee || 0));
+    const payAmount = Math.max(0, Number(dto.amount || 0));
+    if (payAmount <= 0 && discountAmount <= 0) {
+      throw new DomainError('VALIDATION_ERROR', 'Either payment amount or discount amount must be greater than zero');
     }
 
     const [count, tenant] = await Promise.all([
@@ -419,10 +859,47 @@ export class FeesService {
     const year = this.clock.now().getFullYear();
     const receiptNo = `RCPT-${schoolCode}-${year}-${String(count + 1).padStart(5, '0')}`;
 
-    let remainingAmount = dto.amount;
+    const allExistingLines = await this.prisma.saasStudentFeeLine.findMany({
+      where: { tenantId, studentId: dto.studentId },
+      orderBy: { dueDate: 'asc' },
+    });
+
+    if (lateFeeAmount > 0 && allExistingLines.length > 0) {
+      const targetLine = allExistingLines.find((l) => l.balance > 0) || allExistingLines[0];
+      await this.prisma.saasStudentFeeLine.update({
+        where: { id: targetLine.id },
+        data: {
+          lateFee: Number(targetLine.lateFee || 0) + lateFeeAmount,
+          balance: Number(targetLine.balance || 0) + lateFeeAmount,
+          status: targetLine.paid > 0 ? 'PARTIAL' : 'PENDING',
+        },
+      });
+    }
+
+    if (discountAmount > 0) {
+      await this.waterfallApplyConcessionToLines(tenantId, dto.studentId, discountAmount);
+      if (this.prisma.saasFeeConcession?.create) {
+        const fconId = await this.idGen.nextId('FCON', tenantId);
+        await this.prisma.saasFeeConcession.create({
+          data: {
+            id: fconId,
+            tenantId,
+            studentId: dto.studentId,
+            lineId: null,
+            amount: discountAmount,
+            reason: dto.discountReason || dto.reference || 'Fee discount applied at collection',
+            status: 'APPROVED',
+            approvedBy: userId,
+            approvedAt: new Date(),
+          },
+        });
+      }
+    }
+
+    let remainingAmount = payAmount;
     const paidLines: any[] = [];
 
-    if (dto.lineAllocations && dto.lineAllocations.length > 0) {
+    if (payAmount > 0 && dto.lineAllocations && dto.lineAllocations.length > 0) {
       for (const alloc of dto.lineAllocations) {
         const line = await this.prisma.saasStudentFeeLine.findFirst({
           where: { id: alloc.lineId, tenantId },
@@ -449,7 +926,7 @@ export class FeesService {
           });
         }
       }
-    } else {
+    } else if (payAmount > 0) {
       // Waterfall allocation to oldest unpaid lines
       const unpaidLines = await this.prisma.saasStudentFeeLine.findMany({
         where: {
@@ -488,11 +965,16 @@ export class FeesService {
       }
     }
 
-    // Recalculate student total feeDue
-    const remainingStudentLines = await this.prisma.saasStudentFeeLine.findMany({
-      where: { tenantId, studentId: dto.studentId, balance: { gt: 0 } },
-    });
-    const newStudentFeeDue = remainingStudentLines.reduce((acc, l) => acc + l.balance, 0);
+    // Recalculate student total feeDue safely
+    let newStudentFeeDue = 0;
+    if (allExistingLines.length > 0) {
+      const remainingStudentLines = await this.prisma.saasStudentFeeLine.findMany({
+        where: { tenantId, studentId: dto.studentId, balance: { gt: 0 } },
+      });
+      newStudentFeeDue = remainingStudentLines.reduce((acc, l) => acc + l.balance, 0);
+    } else {
+      newStudentFeeDue = Math.max(0, Number(student.feeDue || 0) + lateFeeAmount - discountAmount - payAmount);
+    }
 
     await this.prisma.saasStudent.update({
       where: { id: dto.studentId },
@@ -500,6 +982,14 @@ export class FeesService {
     });
 
     const paymentId = await this.idGen.nextId('PAY', tenantId);
+    const refNotes = [
+      dto.reference,
+      discountAmount > 0 ? `Discount: ₹${discountAmount}${dto.discountReason ? ` (${dto.discountReason})` : ''}` : '',
+      lateFeeAmount > 0 ? `Late Fee: ₹${lateFeeAmount}` : '',
+    ]
+      .filter(Boolean)
+      .join(' • ');
+
     const payment = await this.prisma.saasFeePayment.create({
       data: {
         id: paymentId,
@@ -508,9 +998,9 @@ export class FeesService {
         studentId: student.id,
         studentName: student.fullName,
         className: `${student.className}-${student.sectionName}`,
-        amount: dto.amount,
+        amount: payAmount,
         mode: dto.mode || 'CASH',
-        reference: dto.reference || null,
+        reference: refNotes || null,
         collectedBy: userId,
         status: 'SUCCESS',
         lines: paidLines,
@@ -678,21 +1168,16 @@ export class FeesService {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
 
-    if (dto.lineId) {
-      const line = await this.prisma.saasStudentFeeLine.findFirst({
-        where: { id: dto.lineId, tenantId },
-      });
-      if (line) {
-        const concession = line.concession + dto.amount;
-        const balance = Math.max(0, line.balance - dto.amount);
-        await this.prisma.saasStudentFeeLine.update({
-          where: { id: line.id },
-          data: { concession, balance },
-        });
-      }
-    }
+    await this.waterfallApplyConcessionToLines(tenantId, dto.studentId, dto.amount, dto.lineId);
 
-    const updatedStudentFeeDue = Math.max(0, Number(student.feeDue) - dto.amount);
+    const remainingLines = await this.prisma.saasStudentFeeLine.findMany({
+      where: { tenantId, studentId: dto.studentId, balance: { gt: 0 } },
+    });
+    const updatedStudentFeeDue =
+      remainingLines.length > 0
+        ? remainingLines.reduce((acc, l) => acc + Number(l.balance || 0), 0)
+        : Math.max(0, Number(student.feeDue) - dto.amount);
+
     await this.prisma.saasStudent.update({
       where: { id: student.id },
       data: { feeDue: updatedStudentFeeDue },

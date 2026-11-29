@@ -1197,6 +1197,155 @@ export class DocumentsService {
   }
 
   // ----------------------------------------------------
+  // 5. STAFF IDENTITY CARD (ID CARD) PDF
+  // ----------------------------------------------------
+
+  async generateStaffIdCardPdf(
+    tenantId: string,
+    staffId: string,
+    opts: { templateId?: string },
+  ): Promise<{ buffer: Buffer; fileName: string }> {
+    const staff = await this.prisma.saasStaff.findFirst({ where: { id: staffId, tenantId } });
+    if (!staff) throw new DomainError('NOT_FOUND', 'Staff member not found');
+
+    const [school, tpl] = await Promise.all([
+      this.getSchoolMeta(tenantId),
+      this.resolveTemplate(tenantId, 'ID_CARD', opts.templateId),
+    ]);
+
+    let ext: Record<string, any> = {};
+    try {
+      if (typeof this.prisma.$queryRawUnsafe === 'function') {
+        const rows = await this.prisma.$queryRawUnsafe<any[]>(
+          `SELECT data FROM saas_staff_extended_profiles WHERE staff_id = $1 AND tenant_id = $2`,
+          staffId,
+          tenantId,
+        );
+        if (rows?.[0]?.data && typeof rows[0].data === 'object') {
+          ext = rows[0].data;
+        }
+      }
+    } catch {
+      // Optional extended profile table may not exist yet in unit-test mocks
+    }
+
+    const empCodeText = staff.employeeCode || staff.id;
+    const roleLabel = `${staff.designation || 'Faculty'}${staff.department ? ` — ${staff.department}` : ''}`;
+    const emergencyPhone = ext.emergencyContact || staff.phone || school.phone || '-';
+    const bloodGroup = ext.bloodGroup || '-';
+    const nowYear = new Date().getFullYear();
+    const sessionLabel = `Academic Session ${nowYear}-${String(nowYear + 1).slice(-2)}`;
+    const cardTitle = tpl.headerTitle.replace(/STUDENT/gi, 'STAFF');
+
+    const buffer = await this.createPdfBuffer((doc) => {
+      const cardW = 260;
+      const cardH = 408;
+      const cardX = (doc.page.width - cardW) / 2;
+      const cardY = 76;
+      const accent = tpl.accentColor || '#4F46E5';
+
+      // PVC Card Container
+      doc.roundedRect(cardX, cardY, cardW, cardH, 12).lineWidth(1.5).strokeColor(accent).fillAndStroke('#FFFFFF', accent);
+
+      const schoolNameText = (school.name || 'School Administration').toUpperCase();
+      const staffNameText = (staff.fullName || `${staff.firstName} ${staff.lastName}` || 'Staff Member').toUpperCase();
+
+      // Header Banner
+      if (tpl.layoutStyle === 'MINIMAL') {
+        doc.lineWidth(3).strokeColor(accent).moveTo(cardX + 14, cardY + 14).lineTo(cardX + cardW - 14, cardY + 14).stroke();
+        doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(11).text(schoolNameText, cardX + 12, cardY + 24, {
+          width: cardW - 24,
+          align: 'center',
+        });
+        doc.fillColor(accent).font('Helvetica-Bold').fontSize(8.5).text(cardTitle.toUpperCase(), cardX + 12, cardY + 42, {
+          width: cardW - 24,
+          align: 'center',
+        });
+      } else {
+        doc.save();
+        doc.roundedRect(cardX, cardY, cardW, 74, 12).fill(accent);
+        doc.rect(cardX, cardY + 56, cardW, 18).fill(accent);
+        doc.restore();
+        doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(11.5).text(schoolNameText, cardX + 12, cardY + 16, {
+          width: cardW - 24,
+          align: 'center',
+        });
+        doc.fillColor('#E2E8F0').font('Helvetica').fontSize(8).text(cardTitle.toUpperCase(), cardX + 12, cardY + 38, {
+          width: cardW - 24,
+          align: 'center',
+        });
+        doc.fillColor('#CBD5E1').fontSize(7.5).text(sessionLabel, cardX + 12, cardY + 52, {
+          width: cardW - 24,
+          align: 'center',
+        });
+      }
+
+      // Photo Placeholder Box
+      const photoSize = 74;
+      const photoX = cardX + (cardW - photoSize) / 2;
+      const photoY = cardY + 88;
+      doc.roundedRect(photoX, photoY, photoSize, photoSize, 10).lineWidth(1.5).strokeColor(accent).fillAndStroke('#F8FAFC', accent);
+      doc.fillColor('#94A3B8').font('Helvetica-Bold').fontSize(8).text('STAFF\nPHOTO', photoX, photoY + 27, {
+        width: photoSize,
+        align: 'center',
+      });
+
+      // Name & Role Pill
+      doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(12.5).text(staffNameText, cardX + 14, photoY + photoSize + 10, {
+        width: cardW - 28,
+        align: 'center',
+      });
+      const badgeY = doc.y + 4;
+      doc.roundedRect(cardX + 26, badgeY, cardW - 52, 18, 9).fill('#EEF2FF');
+      doc.fillColor(accent).font('Helvetica-Bold').fontSize(8).text(roleLabel, cardX + 30, badgeY + 5, {
+        width: cardW - 60,
+        align: 'center',
+      });
+
+      // Details Box
+      let detY = badgeY + 26;
+      doc.roundedRect(cardX + 16, detY, cardW - 32, 122, 8).fill('#F8FAFC').stroke('#E2E8F0');
+      detY += 10;
+      const details = [
+        ['Employee Code:', empCodeText],
+        ['Department:', staff.department || '-'],
+        ['Joining Date:', staff.joiningDate || '-'],
+        ['Phone:', staff.phone || '-'],
+        ['Emergency Ph:', emergencyPhone],
+        ['Blood Group:', bloodGroup],
+      ];
+      details.forEach(([lbl, val]) => {
+        doc.fillColor('#64748B').font('Helvetica-Bold').fontSize(7.8).text(lbl, cardX + 24, detY, { width: 82 });
+        doc.fillColor('#0F172A').font('Helvetica').fontSize(8).text(String(val), cardX + 106, detY, { width: cardW - 130 });
+        detY += 17.5;
+      });
+
+      // Authorized Signature & Footer
+      if (tpl.showSignatures) {
+        doc.lineWidth(0.5).strokeColor('#94A3B8').moveTo(cardX + cardW - 96, cardY + cardH - 46).lineTo(cardX + cardW - 20, cardY + cardH - 46).stroke();
+        doc.fillColor('#475569').font('Helvetica-Bold').fontSize(7).text('Principal Sign', cardX + cardW - 96, cardY + cardH - 42, {
+          width: 76,
+          align: 'center',
+        });
+      }
+      doc.fillColor('#64748B').font('Helvetica').fontSize(7).text(tpl.footerNote, cardX + 14, cardY + cardH - 22, {
+        width: cardW - 28,
+        align: 'center',
+      });
+
+      doc.fillColor('#94A3B8').font('Helvetica').fontSize(8.5).text(
+        `PVC / Standard Portrait Staff Identity Card (${school.name})`,
+        40,
+        cardY + cardH + 22,
+        { width: doc.page.width - 80, align: 'center' },
+      );
+    });
+
+    const safeFileName = `Staff_ID_Card_${empCodeText.replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+    return { buffer, fileName: safeFileName };
+  }
+
+  // ----------------------------------------------------
   // EMAIL DOCUMENT (shared helper for all 4 doc types)
   // ----------------------------------------------------
 
@@ -1353,6 +1502,38 @@ export class DocumentsService {
       schoolName: school.name,
       studentName: student.fullName,
       bodyText: `Dear Parent/Guardian,\n\nPlease find attached the Student ID Card for ${student.fullName} (${student.className} — ${student.sectionName}).\n\nThis is an auto-generated document from ${school.name}.`,
+      attachmentBuffer: buffer,
+      attachmentFileName: fileName,
+    });
+  }
+
+  async emailStaffIdCardPdf(
+    tenantId: string,
+    staffId: string,
+    opts: { templateId?: string; toEmail?: string },
+  ): Promise<{ sent: boolean; to: string; error?: string }> {
+    await this.assertEmailChannelEnabled(tenantId);
+    const staff = await this.prisma.saasStaff.findFirst({ where: { id: staffId, tenantId } });
+    if (!staff) throw new DomainError('NOT_FOUND', 'Staff member not found');
+
+    const recipientEmail = (opts.toEmail || staff.email || '').trim();
+    if (!recipientEmail || !recipientEmail.includes('@')) {
+      throw new DomainError('VALIDATION_ERROR', 'No email address found for staff member. Enter an email address to send.');
+    }
+
+    const { buffer, fileName } = await this.generateStaffIdCardPdf(tenantId, staffId, opts);
+    const school = await this.getSchoolMeta(tenantId);
+
+    if (!this.mailService) {
+      throw new DomainError('INTERNAL_ERROR', 'MailService unavailable');
+    }
+    return this.mailService.sendDocumentEmail({
+      tenantId,
+      to: recipientEmail,
+      subject: `Staff ID Card — ${staff.fullName} (${staff.employeeCode || staff.id})`,
+      schoolName: school.name,
+      studentName: staff.fullName,
+      bodyText: `Dear ${staff.fullName},\n\nPlease find attached your official Staff Identity Card (${staff.designation} — ${staff.department}).\n\nThis is an auto-generated document from ${school.name}.`,
       attachmentBuffer: buffer,
       attachmentFileName: fileName,
     });

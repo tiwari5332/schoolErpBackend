@@ -16,8 +16,16 @@ export type SchoolProfileUpdateDto = z.infer<typeof SchoolProfileUpdateSchema>;
 
 export const PreferencesUpdateSchema = z.object({
   admissionNoFormat: z.string().optional(),
+  autoGenerateAdmissionNo: z.boolean().optional(),
   receiptNoFormat: z.string().optional(),
   attendanceCutoffTime: z.string().optional(),
+  studentAttendancePolicy: z
+    .object({
+      minRequired: z.coerce.number().min(0).max(100),
+      alertThreshold: z.coerce.number().min(0).max(100),
+      lateMarksHalfDay: z.coerce.number().min(1).max(30),
+    })
+    .optional(),
   lateFeeEnabled: z.boolean().optional(),
   blockAdmitCardOnDues: z.boolean().optional(),
   concessionApprovalThresholdPercent: z.number().optional(),

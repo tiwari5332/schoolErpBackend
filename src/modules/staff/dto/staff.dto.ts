@@ -18,7 +18,89 @@ export const StaffAssignmentSchema = z.object({
   isClassTeacher: z.boolean().optional().default(false),
 });
 
-export const StaffCreateSchema = z.object({
+export const SalaryComponentSchema = z.object({
+  id: z.string().min(1),
+  name: z.string().min(1),
+  type: z.enum(['EARNING', 'DEDUCTION']),
+  calcType: z.enum(['FIXED', 'PERCENT_OF_BASIC']).default('FIXED'),
+  value: z.coerce.number().min(0),
+});
+
+export const StaffSalaryConfigSchema = z.object({
+  templateId: z.string().nullable().optional(),
+  templateName: z.string().nullable().optional(),
+  payType: z.enum(['MONTHLY', 'CONTRACT', 'HOURLY']).default('MONTHLY'),
+  effectiveFrom: z.string().optional(),
+  baseAmount: z.coerce.number().min(0),
+  components: z.array(SalaryComponentSchema).default([]),
+  notes: z.string().optional(),
+});
+
+export const SalaryTemplateUpsertSchema = z.object({
+  name: z.string().min(1, 'Template name is required'),
+  description: z.string().optional(),
+  payType: z.enum(['MONTHLY', 'CONTRACT', 'HOURLY']).default('MONTHLY'),
+  baseAmount: z.coerce.number().min(0),
+  components: z.array(SalaryComponentSchema).default([]),
+});
+
+export const SalaryTemplateAssignSchema = z.object({
+  staffIds: z.array(z.string().min(1)).min(1, 'Select at least one staff member'),
+  effectiveFrom: z.string().optional(),
+});
+
+export type SalaryTemplateUpsertDto = z.infer<typeof SalaryTemplateUpsertSchema>;
+export type SalaryTemplateAssignDto = z.infer<typeof SalaryTemplateAssignSchema>;
+
+export const LeaveTemplateQuotaItemSchema = z.object({
+  type: z.enum(['CASUAL', 'SICK', 'EARNED', 'MATERNITY', 'UNPAID', 'OTHER']),
+  label: z.string().optional(),
+  daysPerYear: z.coerce.number().min(0).max(365),
+  carryForward: z.boolean().optional().default(false),
+});
+
+export const LeaveTemplateUpsertSchema = z.object({
+  name: z.string().min(1, 'Leave template name is required'),
+  description: z.string().optional(),
+  quotas: z.array(LeaveTemplateQuotaItemSchema).min(1, 'At least one leave quota rule is required'),
+  convertExcessToLop: z.boolean().optional().default(true),
+});
+
+export const LeaveTemplateAssignSchema = z.object({
+  staffIds: z.array(z.string().min(1)).min(1, 'Select at least one staff member'),
+});
+
+export type LeaveTemplateUpsertDto = z.infer<typeof LeaveTemplateUpsertSchema>;
+export type LeaveTemplateAssignDto = z.infer<typeof LeaveTemplateAssignSchema>;
+
+export const StaffExtendedFieldsSchema = z.object({
+  employeeType: z.string().optional(),
+  reportingManager: z.string().optional(),
+  workLocation: z.string().optional(),
+  experienceYears: z.union([z.coerce.number(), z.string()]).optional(),
+  address: z.string().optional(),
+  emergencyContact: z.string().optional(),
+  bloodGroup: z.string().optional(),
+  aadharNumber: z.string().optional(),
+  panNumber: z.string().optional(),
+  bankName: z.string().optional(),
+  bankAccountNumber: z.string().optional(),
+  ifscCode: z.string().optional(),
+  esiNumber: z.string().optional(),
+  pfNumber: z.string().optional(),
+  uanNumber: z.string().optional(),
+  startTime: z.string().optional(),
+  endTime: z.string().optional(),
+  salaryTemplate: z.string().optional(),
+  salaryConfig: StaffSalaryConfigSchema.optional(),
+  leaveTemplate: z.string().optional(),
+  leaveTemplateId: z.string().nullable().optional(),
+  photoUrl: z.string().optional(),
+  achievements: z.array(z.string()).optional(),
+  notes: z.string().optional(),
+});
+
+export const StaffCreateSchema = StaffExtendedFieldsSchema.extend({
   employeeCode: z.string().min(1, 'employeeCode is required'),
   firstName: z.string().min(1, 'First name is required'),
   lastName: z.string().min(1, 'Last name is required'),
@@ -38,11 +120,16 @@ export const StaffCreateSchema = z.object({
 
 export type StaffCreateDto = z.infer<typeof StaffCreateSchema>;
 
-export const StaffUpdateSchema = z.object({
+export const StaffUpdateSchema = StaffExtendedFieldsSchema.extend({
   firstName: z.string().optional(),
   lastName: z.string().optional(),
+  gender: z.enum(['MALE', 'FEMALE', 'OTHER']).optional(),
+  dob: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'dob must be YYYY-MM-DD').optional(),
+  email: z.string().email().optional(),
   designation: z.string().optional(),
   department: z.string().optional(),
+  joiningDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'joiningDate must be YYYY-MM-DD').optional(),
+  qualification: z.string().optional(),
   phone: z.string().optional(),
   salaryGrade: z.string().max(50, 'salaryGrade must be at most 50 characters').nullable().optional(),
   roleId: z.string().optional(),
@@ -60,6 +147,7 @@ export const StaffStatusSchema = z.object({
 export type StaffStatusDto = z.infer<typeof StaffStatusSchema>;
 
 export const LeaveApplySchema = z.object({
+  staffId: z.string().optional(),
   type: z.enum(['CASUAL', 'SICK', 'EARNED', 'UNPAID', 'MATERNITY', 'OTHER']),
   fromDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'fromDate must be YYYY-MM-DD'),
   toDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'toDate must be YYYY-MM-DD'),
@@ -86,4 +174,59 @@ export const LeaveDecideSchema = z.object({
 });
 
 export type LeaveDecideDto = z.infer<typeof LeaveDecideSchema>;
+
+export const PayrollQuerySchema = z.object({
+  month: z.string().optional(),
+  staffId: z.string().optional(),
+  status: z.string().optional(),
+});
+
+export type PayrollQueryDto = z.infer<typeof PayrollQuerySchema>;
+
+export const PayrollGenerateSchema = z.object({
+  month: z.string().regex(/^\d{4}-\d{2}$/, 'month must be YYYY-MM'),
+  staffId: z.string().optional(),
+  includeUnconfigured: z.boolean().optional(),
+  notes: z.string().optional(),
+});
+
+export type PayrollGenerateDto = z.infer<typeof PayrollGenerateSchema>;
+
+export const PayrollConfigSchema = z.object({
+  autoGenerateEnabled: z.boolean().optional().default(true),
+  scheduleMode: z.enum(['MONTH_END', 'FIXED_DAY']).optional().default('MONTH_END'),
+  generationDay: z.coerce.number().int().min(1).max(31).optional().default(28),
+  generationTime: z.string().regex(/^\d{2}:\d{2}$/, 'generationTime must be HH:MM').optional().default('22:00'),
+  targetMonthMode: z.enum(['CURRENT_MONTH', 'PREVIOUS_MONTH']).optional().default('CURRENT_MONTH'),
+  deductHalfDay: z.boolean().optional().default(true),
+  lateMarksPerHalfDay: z.coerce.number().int().min(0).max(30).optional().default(3),
+  includeUnconfiguredDefault: z.boolean().optional().default(false),
+});
+
+export type PayrollConfigDto = z.infer<typeof PayrollConfigSchema>;
+
+export const StaffSettingsSchema = z.object({
+  designations: z.array(z.string()).optional(),
+  employeeTypes: z.array(z.string()).optional(),
+  leaveTypes: z
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        daysPerYear: z.coerce.number().min(0),
+        carryForward: z.boolean(),
+      }),
+    )
+    .optional(),
+  workingHours: z
+    .object({
+      start: z.string(),
+      end: z.string(),
+      gracePeriodMins: z.coerce.number().min(0),
+    })
+    .optional(),
+  payrollConfig: PayrollConfigSchema.optional(),
+});
+
+export type StaffSettingsDto = z.infer<typeof StaffSettingsSchema>;
 

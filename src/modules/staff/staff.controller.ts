@@ -22,6 +22,13 @@ import {
   LeaveApplySchema,
   LeavesListQuerySchema,
   LeaveDecideSchema,
+  PayrollQuerySchema,
+  PayrollGenerateSchema,
+  StaffSettingsSchema,
+  SalaryTemplateUpsertSchema,
+  SalaryTemplateAssignSchema,
+  LeaveTemplateUpsertSchema,
+  LeaveTemplateAssignSchema,
   StaffQueryDto,
   StaffCreateDto,
   StaffUpdateDto,
@@ -29,6 +36,13 @@ import {
   LeaveApplyDto,
   LeavesListQueryDto,
   LeaveDecideDto,
+  PayrollQueryDto,
+  PayrollGenerateDto,
+  StaffSettingsDto,
+  SalaryTemplateUpsertDto,
+  SalaryTemplateAssignDto,
+  LeaveTemplateUpsertDto,
+  LeaveTemplateAssignDto,
 } from './dto/staff.dto';
 import { DomainError } from '../../common/domain.error';
 
@@ -67,6 +81,148 @@ export class StaffController {
   ) {
     const dto = validate<StaffCreateDto>(StaffCreateSchema, body);
     return this.staffService.createStaff(user.tenantId, dto);
+  }
+
+  @Get('/staff/settings')
+  async getStaffSettings(@CurrentUser() user: CurrentUserPayload) {
+    return this.staffService.getStaffSettings(user.tenantId);
+  }
+
+  @Put('/staff/settings')
+  async saveStaffSettings(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<StaffSettingsDto>(StaffSettingsSchema, body);
+    return this.staffService.saveStaffSettings(user.tenantId, dto);
+  }
+
+  @Get('/staff/payroll')
+  async getPayrollRuns(
+    @CurrentUser() user: CurrentUserPayload,
+    @Query() query: unknown,
+  ) {
+    const queryDto = validate<PayrollQueryDto>(PayrollQuerySchema, query);
+    return this.staffService.getPayrollRuns(user.tenantId, queryDto);
+  }
+
+  @Post('/staff/payroll/generate')
+  @HttpCode(HttpStatus.CREATED)
+  async generatePayroll(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<PayrollGenerateDto>(PayrollGenerateSchema, body);
+    return this.staffService.generatePayroll(user.tenantId, dto);
+  }
+
+  @Patch('/staff/payroll/:payrollId/pay')
+  async markPayrollPaid(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('payrollId') payrollId: string,
+  ) {
+    return this.staffService.markPayrollPaid(user.tenantId, payrollId);
+  }
+
+  @Get('/staff/payroll/schedule')
+  async getPayrollSchedule(@CurrentUser() user: CurrentUserPayload) {
+    return this.staffService.getPayrollSchedule(user.tenantId);
+  }
+
+  @Post('/staff/payroll/run-due')
+  @HttpCode(HttpStatus.OK)
+  async runDueAutoPayrolls() {
+    return this.staffService.processDueAutoPayrolls();
+  }
+
+  @Get('/staff/leave-templates')
+  async getLeaveTemplates(@CurrentUser() user: CurrentUserPayload) {
+    return { items: await this.staffService.getLeaveTemplates(user.tenantId) };
+  }
+
+  @Post('/staff/leave-templates')
+  @HttpCode(HttpStatus.CREATED)
+  async createLeaveTemplate(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<LeaveTemplateUpsertDto>(LeaveTemplateUpsertSchema, body);
+    return this.staffService.createLeaveTemplate(user.tenantId, dto);
+  }
+
+  @Put('/staff/leave-templates/:templateId')
+  async updateLeaveTemplate(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('templateId') templateId: string,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<LeaveTemplateUpsertDto>(LeaveTemplateUpsertSchema, body);
+    return this.staffService.updateLeaveTemplate(user.tenantId, templateId, dto);
+  }
+
+  @Delete('/staff/leave-templates/:templateId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async deleteLeaveTemplate(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('templateId') templateId: string,
+  ) {
+    await this.staffService.deleteLeaveTemplate(user.tenantId, templateId);
+  }
+
+  @Post('/staff/leave-templates/:templateId/assign')
+  @HttpCode(HttpStatus.OK)
+  async assignLeaveTemplate(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('templateId') templateId: string,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<LeaveTemplateAssignDto>(LeaveTemplateAssignSchema, body);
+    return this.staffService.assignLeaveTemplate(user.tenantId, templateId, dto);
+  }
+
+  @Get('/staff/salary-templates')
+  async getSalaryTemplates(@CurrentUser() user: CurrentUserPayload) {
+    return { items: await this.staffService.getSalaryTemplates(user.tenantId) };
+  }
+
+  @Post('/staff/salary-templates')
+  @HttpCode(HttpStatus.CREATED)
+  async createSalaryTemplate(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<SalaryTemplateUpsertDto>(SalaryTemplateUpsertSchema, body);
+    return this.staffService.createSalaryTemplate(user.tenantId, dto);
+  }
+
+  @Put('/staff/salary-templates/:templateId')
+  async updateSalaryTemplate(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('templateId') templateId: string,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<SalaryTemplateUpsertDto>(SalaryTemplateUpsertSchema, body);
+    return this.staffService.updateSalaryTemplate(user.tenantId, templateId, dto);
+  }
+
+  @Delete('/staff/salary-templates/:templateId')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  async deleteSalaryTemplate(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('templateId') templateId: string,
+  ) {
+    await this.staffService.deleteSalaryTemplate(user.tenantId, templateId);
+  }
+
+  @Post('/staff/salary-templates/:templateId/assign')
+  @HttpCode(HttpStatus.OK)
+  async assignSalaryTemplate(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('templateId') templateId: string,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<SalaryTemplateAssignDto>(SalaryTemplateAssignSchema, body);
+    return this.staffService.assignSalaryTemplate(user.tenantId, templateId, dto);
   }
 
   @Endpoint('STAFF_GET')

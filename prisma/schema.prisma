@@ -1129,6 +1129,9 @@ model SaasStudent {
   sectionName       String   @map("section_name") @db.VarChar(50)
   admissionDate     String   @map("admission_date") @db.VarChar(20)
   status            String   @default("ACTIVE") @db.VarChar(50)
+  email             String?  @map("email") @db.VarChar(255)
+  sessionId         String?  @map("session_id") @db.VarChar(64)
+  isPromoted        Boolean  @default(false) @map("is_promoted")
   photoUrl          String?  @map("photo_url")
   address           Json?
   category          String   @default("GENERAL") @db.VarChar(50)
@@ -1136,6 +1139,7 @@ model SaasStudent {
   attendancePercent Decimal  @default(0) @map("attendance_percent") @db.Decimal(5, 2)
   feeDue            Decimal  @default(0) @map("fee_due") @db.Decimal(10, 2)
   documents         Json     @default("[]")
+  extendedProfile   Json?    @map("extended_profile")
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
@@ -1360,13 +1364,17 @@ model SaasExamMarks {
 }
 
 model SaasFeeCategory {
-  id          String   @id @map("id") @db.VarChar(64)
-  tenantId    String   @map("tenant_id") @db.VarChar(64)
-  name        String   @db.VarChar(100)
-  code        String   @db.VarChar(50)
-  description String?  @map("description")
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
+  id            String   @id @map("id") @db.VarChar(64)
+  tenantId      String   @map("tenant_id") @db.VarChar(64)
+  name          String   @db.VarChar(100)
+  code          String   @db.VarChar(50)
+  description   String?  @map("description")
+  categoryType  String   @default("FIXED") @map("category_type") @db.VarChar(30)
+  defaultAmount Float    @default(0) @map("default_amount")
+  isOptional    Boolean  @default(false) @map("is_optional")
+  isRefundable  Boolean  @default(false) @map("is_refundable")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
 
   @@unique([tenantId, code])
   @@index([tenantId])
@@ -1374,17 +1382,22 @@ model SaasFeeCategory {
 }
 
 model SaasFeeStructure {
-  id                 String   @id @map("id") @db.VarChar(64)
-  tenantId           String   @map("tenant_id") @db.VarChar(64)
-  name               String   @db.VarChar(100)
-  classId            String   @map("class_id") @db.VarChar(64)
-  academicSessionId  String?  @map("academic_session_id") @db.VarChar(64)
-  frequency          String   @default("MONTHLY") @db.VarChar(50)
-  heads              Json     @default("[]") @map("heads")
-  totalAmount        Float    @default(0) @map("total_amount")
-  dueDate            String?  @map("due_date") @db.VarChar(50)
-  createdAt          DateTime @default(now()) @map("created_at")
-  updatedAt          DateTime @updatedAt @map("updated_at")
+  id                      String   @id @map("id") @db.VarChar(64)
+  tenantId                String   @map("tenant_id") @db.VarChar(64)
+  name                    String   @db.VarChar(100)
+  classId                 String   @map("class_id") @db.VarChar(64)
+  academicSessionId       String?  @map("academic_session_id") @db.VarChar(64)
+  frequency               String   @default("MONTHLY") @db.VarChar(50)
+  description             String?  @map("description")
+  applicableClassIds      Json     @default("[]") @map("applicable_class_ids")
+  heads                   Json     @default("[]") @map("heads")
+  totalAmount             Float    @default(0) @map("total_amount")
+  dueDate                 String?  @map("due_date") @db.VarChar(50)
+  lateFeePerDay           Float    @default(0) @map("late_fee_per_day")
+  autoGenerateOnAdmission Boolean  @default(true) @map("auto_generate_on_admission")
+  isDefault               Boolean  @default(false) @map("is_default")
+  createdAt               DateTime @default(now()) @map("created_at")
+  updatedAt               DateTime @updatedAt @map("updated_at")
 
   @@index([tenantId, classId])
   @@map("saas_fee_structures")
@@ -1581,6 +1594,40 @@ model SaasStudentLeave {
 
   @@index([tenantId, studentId])
   @@map("saas_student_leaves")
+}
+
+model SaasStudentEnrollment {
+  id          String    @id @map("id") @db.VarChar(64)
+  tenantId    String    @map("tenant_id") @db.VarChar(64)
+  studentId   String    @map("student_id") @db.VarChar(64)
+  sessionId   String    @map("session_id") @db.VarChar(64)
+  sessionName String    @map("session_name") @db.VarChar(100)
+  classId     String    @map("class_id") @db.VarChar(64)
+  className   String    @map("class_name") @db.VarChar(100)
+  sectionId   String    @map("section_id") @db.VarChar(64)
+  sectionName String    @map("section_name") @db.VarChar(50)
+  rollNo      String?   @map("roll_no") @db.VarChar(20)
+  status      String    @default("ACTIVE") @db.VarChar(50)
+  promotedAt  DateTime? @map("promoted_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@index([tenantId, studentId])
+  @@index([tenantId, sessionId, classId])
+  @@map("saas_student_enrollments")
+}
+
+model SaasStudentFile {
+  id            String   @id @map("id") @db.VarChar(64)
+  tenantId      String   @map("tenant_id") @db.VarChar(64)
+  studentId     String   @map("student_id") @db.VarChar(64)
+  name          String   @db.VarChar(255)
+  mimeType      String   @map("mime_type") @db.VarChar(120)
+  sizeBytes     Int      @default(0) @map("size_bytes")
+  contentBase64 String   @map("content_base64")
+  uploadedAt    DateTime @default(now()) @map("uploaded_at")
+
+  @@index([tenantId, studentId])
+  @@map("saas_student_files")
 }
 
 

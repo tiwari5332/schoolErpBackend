@@ -3,6 +3,7 @@ import {
   Get,
   Post,
   Put,
+  Delete,
   Body,
   Param,
   Query,
@@ -14,6 +15,7 @@ import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
 import {
   FeeCategoryCreateSchema,
+  FeeCategoryUpdateSchema,
   FeeStructureCreateSchema,
   FeeStructureUpdateSchema,
   FeeAssignStudentSchema,
@@ -25,7 +27,10 @@ import {
   FeeRemindersSendSchema,
   FeeOnlineInitiateSchema,
   FeeOnlineConfirmSchema,
+  StudentFeeTemplateAssignSchema,
+  StudentGenerateFeeFromTemplateSchema,
   FeeCategoryCreateDto,
+  FeeCategoryUpdateDto,
   FeeStructureCreateDto,
   FeeStructureUpdateDto,
   FeeAssignStudentDto,
@@ -37,8 +42,22 @@ import {
   FeeRemindersSendDto,
   FeeOnlineInitiateDto,
   FeeOnlineConfirmDto,
+  StudentFeeTemplateAssignDto,
+  StudentGenerateFeeFromTemplateDto,
 } from './dto/fees.dto';
 import { DomainError } from '../../common/domain.error';
+
+const ADMIN_ROLE_KEYS = new Set(['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL']);
+
+function assertAdminForFeeTemplates(user: CurrentUserPayload) {
+  const rk = String(user?.roleKey || '').toUpperCase();
+  if (!ADMIN_ROLE_KEYS.has(rk)) {
+    throw new DomainError(
+      'FORBIDDEN',
+      'Only School Administrators can create, modify, delete, or change fee templates and categories.',
+    );
+  }
+}
 
 function validate<T>(schema: any, data: unknown): T {
   const result = schema.safeParse(data);
@@ -69,8 +88,29 @@ export class FeesController {
     @CurrentUser() user: CurrentUserPayload,
     @Body() body: unknown,
   ) {
+    assertAdminForFeeTemplates(user);
     const dto = validate<FeeCategoryCreateDto>(FeeCategoryCreateSchema, body);
     return this.feesService.createCategory(user.tenantId, dto);
+  }
+
+  @Put('/fees/categories/:categoryId')
+  async updateCategory(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('categoryId') categoryId: string,
+    @Body() body: unknown,
+  ) {
+    assertAdminForFeeTemplates(user);
+    const dto = validate<FeeCategoryUpdateDto>(FeeCategoryUpdateSchema, body);
+    return this.feesService.updateCategory(user.tenantId, categoryId, dto);
+  }
+
+  @Delete('/fees/categories/:categoryId')
+  async deleteCategory(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('categoryId') categoryId: string,
+  ) {
+    assertAdminForFeeTemplates(user);
+    return this.feesService.deleteCategory(user.tenantId, categoryId);
   }
 
   @Endpoint('FEE_STRUCTURES_LIST')
@@ -89,6 +129,7 @@ export class FeesController {
     @CurrentUser() user: CurrentUserPayload,
     @Body() body: unknown,
   ) {
+    assertAdminForFeeTemplates(user);
     const dto = validate<FeeStructureCreateDto>(FeeStructureCreateSchema, body);
     return this.feesService.createStructure(user.tenantId, dto);
   }
@@ -100,8 +141,48 @@ export class FeesController {
     @Param('structureId') structureId: string,
     @Body() body: unknown,
   ) {
+    assertAdminForFeeTemplates(user);
     const dto = validate<FeeStructureUpdateDto>(FeeStructureUpdateSchema, body);
     return this.feesService.updateStructure(user.tenantId, structureId, dto);
+  }
+
+  @Delete('/fees/structures/:structureId')
+  async deleteStructure(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('structureId') structureId: string,
+  ) {
+    assertAdminForFeeTemplates(user);
+    return this.feesService.deleteStructure(user.tenantId, structureId);
+  }
+
+  @Get('/fees/students/:studentId/template')
+  async getStudentFeeTemplate(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+  ) {
+    return this.feesService.getStudentFeeTemplate(user.tenantId, studentId);
+  }
+
+  @Put('/fees/students/:studentId/template')
+  async assignStudentFeeTemplate(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+    @Body() body: unknown,
+  ) {
+    assertAdminForFeeTemplates(user);
+    const dto = validate<StudentFeeTemplateAssignDto>(StudentFeeTemplateAssignSchema, body);
+    return this.feesService.assignStudentFeeTemplate(user.tenantId, user.userId, studentId, dto);
+  }
+
+  @Post('/fees/students/:studentId/generate-from-template')
+  @HttpCode(HttpStatus.CREATED)
+  async generateStudentFeesFromTemplate(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<StudentGenerateFeeFromTemplateDto>(StudentGenerateFeeFromTemplateSchema, body);
+    return this.feesService.generateStudentFeesFromTemplate(user.tenantId, user.userId, studentId, dto);
   }
 
   @Endpoint('FEE_ASSIGN_STUDENT')

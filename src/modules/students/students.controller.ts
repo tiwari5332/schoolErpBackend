@@ -8,9 +8,11 @@ import {
   Body,
   Param,
   Query,
+  Res,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
+import { FastifyReply } from 'fastify';
 import { StudentsService } from './students.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
@@ -19,18 +21,24 @@ import {
   StudentCreateSchema,
   StudentUpdateSchema,
   StudentStatusSchema,
+  StudentBulkStatusSchema,
   StudentDocumentUploadSchema,
   StudentPromoteSchema,
   StudentTcGenerateSchema,
   StudentIdCardsSchema,
+  StudentAutoRollSchema,
+  StudentLeaveDecisionSchema,
   StudentsQueryDto,
   StudentCreateDto,
   StudentUpdateDto,
   StudentStatusDto,
+  StudentBulkStatusDto,
   StudentDocumentUploadDto,
   StudentPromoteDto,
   StudentTcGenerateDto,
   StudentIdCardsDto,
+  StudentAutoRollDto,
+  StudentLeaveDecisionDto,
 } from './dto/students.dto';
 import { DomainError } from '../../common/domain.error';
 
@@ -71,6 +79,81 @@ export class StudentsController {
     return this.studentsService.createStudent(user.tenantId, dto);
   }
 
+  @Endpoint('STUDENT_NEXT_ADMISSION_NO')
+  @Get('/students/next-admission-no')
+  async getNextAdmissionNo(@CurrentUser() user: CurrentUserPayload) {
+    return this.studentsService.getNextAdmissionNo(user.tenantId);
+  }
+
+  @Endpoint('STUDENT_PROMOTE')
+  @Post('/students/promotions')
+  @HttpCode(HttpStatus.OK)
+  async promoteStudents(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<StudentPromoteDto>(StudentPromoteSchema, body);
+    return this.studentsService.promoteStudents(user.tenantId, dto);
+  }
+
+  @Post('/students/bulk-status')
+  @HttpCode(HttpStatus.OK)
+  async bulkUpdateStatus(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<StudentBulkStatusDto>(StudentBulkStatusSchema, body);
+    return this.studentsService.bulkUpdateStatus(user.tenantId, dto);
+  }
+
+  @Post('/students/auto-roll-numbers')
+  @HttpCode(HttpStatus.OK)
+  async autoAssignRollNumbers(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<StudentAutoRollDto>(StudentAutoRollSchema, body);
+    return this.studentsService.autoAssignRollNumbers(user.tenantId, dto);
+  }
+
+  @Post('/students/id-cards/pdf')
+  async downloadBatchIdCardsPdf(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+    @Res() reply: FastifyReply,
+  ) {
+    const dto = validate<StudentIdCardsDto>(StudentIdCardsSchema, body);
+    const { buffer, fileName } = await this.studentsService.generateBatchIdCardsPdf(user.tenantId, dto);
+    reply
+      .header('Content-Type', 'application/pdf')
+      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .send(buffer);
+  }
+
+  @Endpoint('STUDENT_ID_CARDS')
+  @Post('/students/id-cards')
+  @HttpCode(HttpStatus.OK)
+  async generateIdCards(
+    @CurrentUser() user: CurrentUserPayload,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<StudentIdCardsDto>(StudentIdCardsSchema, body);
+    return this.studentsService.generateIdCards(user.tenantId, dto);
+  }
+
+  @Get('/students/id-cards/:batchId')
+  async downloadIdCardBatch(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('batchId') batchId: string,
+    @Res() reply: FastifyReply,
+  ) {
+    const { buffer, fileName } = await this.studentsService.getIdCardBatchPdf(user.tenantId, batchId);
+    reply
+      .header('Content-Type', 'application/pdf')
+      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .send(buffer);
+  }
+
   @Endpoint('STUDENT_GET')
   @Get('/students/:studentId')
   async getStudent(
@@ -108,8 +191,10 @@ export class StudentsController {
   async deleteStudent(
     @CurrentUser() user: CurrentUserPayload,
     @Param('studentId') studentId: string,
+    @Query('permanent') permanent?: string,
   ) {
-    await this.studentsService.deleteStudent(user.tenantId, studentId);
+    const isPermanent = permanent === undefined ? true : permanent === 'true';
+    await this.studentsService.deleteStudent(user.tenantId, studentId, isPermanent);
   }
 
   @Endpoint('STUDENT_DOCUMENT_UPLOAD')
@@ -122,6 +207,22 @@ export class StudentsController {
   ) {
     const dto = validate<StudentDocumentUploadDto>(StudentDocumentUploadSchema, body);
     return this.studentsService.uploadDocument(user.tenantId, studentId, dto);
+  }
+
+  @Get('/students/:studentId/documents/:docId')
+  async downloadDocument(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+    @Param('docId') docId: string,
+    @Query('inline') inline: string | undefined,
+    @Res() reply: FastifyReply,
+  ) {
+    const file = await this.studentsService.downloadStudentDocument(user.tenantId, studentId, docId);
+    const disp = inline === '1' ? 'inline' : 'attachment';
+    reply
+      .header('Content-Type', file.mimeType)
+      .header('Content-Disposition', `${disp}; filename="${file.fileName}"`)
+      .send(file.buffer);
   }
 
   @Delete('/students/:studentId/documents/:docId')
@@ -160,15 +261,15 @@ export class StudentsController {
     return this.studentsService.deleteStudentIncident(user.tenantId, studentId, incidentId);
   }
 
-  @Endpoint('STUDENT_PROMOTE')
-  @Post('/students/promotions')
-  @HttpCode(HttpStatus.OK)
-  async promoteStudents(
+  @Patch('/students/:studentId/leaves/:leaveId')
+  async decideLeave(
     @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+    @Param('leaveId') leaveId: string,
     @Body() body: unknown,
   ) {
-    const dto = validate<StudentPromoteDto>(StudentPromoteSchema, body);
-    return this.studentsService.promoteStudents(user.tenantId, dto);
+    const dto = validate<StudentLeaveDecisionDto>(StudentLeaveDecisionSchema, body);
+    return this.studentsService.decideStudentLeave(user.tenantId, studentId, leaveId, user.userId || 'Admin', dto);
   }
 
   @Endpoint('STUDENT_TC_GENERATE')
@@ -181,23 +282,6 @@ export class StudentsController {
   ) {
     const dto = validate<StudentTcGenerateDto>(StudentTcGenerateSchema, body);
     return this.studentsService.generateTc(user.tenantId, studentId, dto);
-  }
-
-  @Endpoint('STUDENT_ID_CARDS')
-  @Post('/students/id-cards')
-  @HttpCode(HttpStatus.OK)
-  async generateIdCards(
-    @CurrentUser() user: CurrentUserPayload,
-    @Body() body: unknown,
-  ) {
-    const dto = validate<StudentIdCardsDto>(StudentIdCardsSchema, body);
-    return this.studentsService.generateIdCards(user.tenantId, dto);
-  }
-
-  @Endpoint('STUDENT_NEXT_ADMISSION_NO')
-  @Get('/students/next-admission-no')
-  async getNextAdmissionNo(@CurrentUser() user: CurrentUserPayload) {
-    return this.studentsService.getNextAdmissionNo(user.tenantId);
   }
 
   @Get('/students/:studentId/clearance')

@@ -62,6 +62,24 @@ describe('Phase B9: Document Templates & PDF Generator Suite', () => {
         { id: 'sub_sci', name: 'Science', maxMarks: 100 },
       ]),
     },
+    saasStaff: {
+      findFirst: vi.fn(async ({ where }: any) => {
+        if (where.id !== 'stf_01') return null;
+        return {
+          id: 'stf_01',
+          tenantId,
+          employeeCode: 'EMP-SPR-0001',
+          fullName: 'Meera Kapoor',
+          firstName: 'Meera',
+          lastName: 'Kapoor',
+          designation: 'Senior Teacher',
+          department: 'Science',
+          joiningDate: '2021-04-01',
+          phone: '9876543210',
+          email: 'meera@sunrise.edu',
+        };
+      }),
+    },
   });
 
   let service: DocumentsService;
@@ -113,6 +131,11 @@ describe('Phase B9: Document Templates & PDF Generator Suite', () => {
     expect(Buffer.isBuffer(idPdf.buffer)).toBe(true);
     expect(idPdf.buffer.toString('utf8', 0, 5)).toBe('%PDF-');
     expect(idPdf.fileName).toContain('.pdf');
+
+    const staffIdPdf = await service.generateStaffIdCardPdf(tenantId, 'stf_01', {});
+    expect(Buffer.isBuffer(staffIdPdf.buffer)).toBe(true);
+    expect(staffIdPdf.buffer.toString('utf8', 0, 5)).toBe('%PDF-');
+    expect(staffIdPdf.fileName).toContain('Staff_ID_Card_EMP-SPR-0001');
   });
 });
 
