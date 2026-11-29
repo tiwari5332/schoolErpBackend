@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
@@ -21,8 +21,6 @@ export const REPORT_CATALOG_ITEMS = [
 
 @Injectable()
 export class ReportsService {
-  private readonly logger = new Logger(ReportsService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly clock: Clock,
@@ -94,7 +92,7 @@ export class ReportsService {
         generatedAt: nowIso,
         filtersApplied,
         columns: [
-          { key: 'admissionNo', label: 'Admission No', type: 'string' },
+          { key: 'admissionNo', label: 'Student ID', type: 'string' },
           { key: 'studentName', label: 'Student Name', type: 'string' },
           { key: 'classSection', label: 'Class', type: 'string' },
           { key: 'parentName', label: 'Guardian', type: 'string' },
@@ -331,7 +329,7 @@ export class ReportsService {
       generatedAt: nowIso,
       filtersApplied,
       columns: [
-        { key: 'admissionNo', label: 'Admission No', type: 'string' },
+        { key: 'admissionNo', label: 'Student ID', type: 'string' },
         { key: 'name', label: 'Full Name', type: 'string' },
         { key: 'className', label: 'Class', type: 'string' },
         { key: 'sectionName', label: 'Section', type: 'string' },
@@ -365,7 +363,7 @@ export class ReportsService {
     return { jobId: this.idGen.generate('job'), status: 'QUEUED' };
   }
 
-  async getExportStatus(tenantId: string, jobId: string) {
+  async getExportStatus(_tenantId: string, jobId: string) {
     const expiry = new Date(this.clock.now().getTime() + 24 * 60 * 60 * 1000);
     return {
       jobId,

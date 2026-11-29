@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import PDFDocument from 'pdfkit';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
@@ -191,7 +191,6 @@ const STARTER_TEMPLATES: StarterTemplateSeed[] = [
 
 @Injectable()
 export class DocumentsService {
-  private readonly logger = new Logger(DocumentsService.name);
   private readonly memoryStore = new Map<string, DocumentTemplateRecord[]>();
   private tableReady = false;
 
@@ -725,7 +724,7 @@ export class DocumentsService {
       doc.roundedRect(45, startY, boxW, 64, 6).fill('#F8FAFC').stroke('#E2E8F0');
       doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(10).text(`Student: ${student.fullName}`, 58, startY + 11);
       doc.fillColor('#475569').font('Helvetica').fontSize(9);
-      doc.text(`Admission No: ${student.admissionNo}   |   Class: ${student.className}-${student.sectionName}`, 58, startY + 27);
+      doc.text(`Student ID: ${student.admissionNo}   |   Class: ${student.className}-${student.sectionName}`, 58, startY + 27);
       doc.text(`Payment Mode: ${activePayment?.mode || 'N/A'}   |   Status: ${outstanding === 0 ? 'PAID' : 'BALANCE PENDING'}`, 58, startY + 42);
 
       doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(9.5).text(`Receipt No: ${receiptNo}`, doc.page.width - 235, startY + 13, {
@@ -845,7 +844,7 @@ export class DocumentsService {
       doc.fillColor('#334155').font('Helvetica-Bold').fontSize(9);
       const infoY = y;
       doc.text(`Certificate No: ${tcNo}`, leftX, infoY, { width: 170, lineBreak: false });
-      doc.text(`Admission No: ${student.admissionNo}`, leftX + 165, infoY, { width: boxW - 330, align: 'center', lineBreak: false });
+      doc.text(`Student ID: ${student.admissionNo}`, leftX + 165, infoY, { width: boxW - 330, align: 'center', lineBreak: false });
       doc.text(`Issue Date: ${issueDate}`, leftX, infoY, { width: boxW, align: 'right', lineBreak: false });
       y += 18;
 
@@ -904,7 +903,7 @@ export class DocumentsService {
         // Bonafide — prose paragraph
         const paraText =
           `This is to certify that ${student.fullName.toUpperCase()}, son/daughter/ward of ${primaryGuardian}, ` +
-          `bearing Admission Number ${student.admissionNo} (Date of Birth: ${student.dob || 'on record'}), ` +
+          `bearing Student ID ${student.admissionNo} (Date of Birth: ${student.dob || 'on record'}), ` +
           `is a bonafide student of ${school.name}, currently studying in ` +
           `${student.className || '-'} (Section ${student.sectionName || '-'}).\n\n` +
           `This certificate is issued on request for official verification purposes as of ${issueDate}.`;
@@ -1005,7 +1004,7 @@ export class DocumentsService {
       doc.roundedRect(45, y, boxW, 56, 6).fill('#F8FAFC').stroke('#E2E8F0');
       doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(10).text(`Student Name: ${student.fullName}`, 58, y + 10);
       doc.fillColor('#475569').font('Helvetica').fontSize(9);
-      doc.text(`Admission No: ${student.admissionNo}   |   Roll No: ${student.rollNo || '-'}`, 58, y + 26);
+      doc.text(`Student ID: ${student.admissionNo}   |   Roll No: ${student.rollNo || '-'}`, 58, y + 26);
       doc.text(`Class & Section: ${student.className} - ${student.sectionName}   |   Attendance: ${Number(student.attendancePercent || 0)}%`, 58, y + 40);
 
       doc.fillColor(tpl.accentColor).font('Helvetica-Bold').fontSize(10).text(examTitle, doc.page.width - 235, y + 12, {
@@ -1158,8 +1157,7 @@ export class DocumentsService {
       doc.roundedRect(cardX + 16, detY, cardW - 32, 108, 8).fill('#F8FAFC').stroke('#E2E8F0');
       detY += 10;
       const details = [
-        ['Admission No:', admNoText],
-        ['Roll Number:', student.rollNo || '-'],
+        ['Student ID:', admNoText],
         ['Guardian:', primaryGuardian],
         ['Emergency Ph:', emergencyPhone],
         ['Blood Group:', student.bloodGroup || '-'],

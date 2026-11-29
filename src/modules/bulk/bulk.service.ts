@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
@@ -31,11 +31,9 @@ export const BULK_TEMPLATES: Record<string, { headers: string[]; sampleRow: stri
 
 @Injectable()
 export class BulkService {
-  private readonly logger = new Logger(BulkService.name);
-
   constructor(
     private readonly prisma: PrismaService,
-    private readonly clock: Clock,
+    _clock: Clock,
     private readonly idGen: IdGenerator,
   ) {}
 

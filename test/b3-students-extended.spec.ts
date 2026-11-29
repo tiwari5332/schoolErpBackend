@@ -195,7 +195,7 @@ describe('Students Module Extended Lifecycle & Fixes Suite', () => {
       autoAssignFees: true,
     });
 
-    expect(created.admissionNo).toMatch(/^ADM-KPS-/);
+    expect(created.admissionNo).toMatch(/^[A-Z]{2,4}-\d{4}$/);
     expect(created.email).toBe('ananya@student.edu');
     expect(created.photoUrl).toBe('data:image/png;base64,iVBORw0KGgo=');
     expect(created.medical?.allergies).toBe('Peanuts');

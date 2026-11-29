@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
@@ -25,11 +25,9 @@ export const DEFAULT_PERIODS = [
 
 @Injectable()
 export class TimetableService {
-  private readonly logger = new Logger(TimetableService.name);
-
   constructor(
     private readonly prisma: PrismaService,
-    private readonly clock: Clock,
+    _clock: Clock,
     private readonly idGen: IdGenerator,
   ) {}
 

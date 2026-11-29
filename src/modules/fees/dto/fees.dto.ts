@@ -61,7 +61,7 @@ export const FeeAssignStudentSchema = z.object({
   categoryId: z.string().min(1, 'categoryId is required'),
   amount: z.coerce.number().positive('amount must be positive'),
   period: z.string().min(1, 'period is required'),
-  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'dueDate must be YYYY-MM-DD'),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'dueDate must be YYYY-MM-DD').optional(),
 });
 
 export type FeeAssignStudentDto = z.infer<typeof FeeAssignStudentSchema>;
@@ -99,7 +99,7 @@ export type StudentFeeTemplateAssignDto = z.infer<typeof StudentFeeTemplateAssig
 
 export const StudentGenerateFeeFromTemplateSchema = z.object({
   period: z.string().min(1, 'period is required'),
-  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'dueDate must be YYYY-MM-DD'),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'dueDate must be YYYY-MM-DD').optional(),
   templateId: z.string().optional(),
 });
 

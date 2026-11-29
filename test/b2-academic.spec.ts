@@ -466,12 +466,15 @@ describe('Phase B2: Academic Setup & Calendar Module Suite', () => {
         }),
       ).rejects.toThrow('endDate cannot be before startDate');
 
+      const tomorrow = new Date(Date.now() + 1 * 86400000).toISOString().slice(0, 10);
+      const inFiveDays = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+
       // Valid Event
       const evt = await calendarService.createEvent(tenantId, {
         title: 'Sports Day',
         type: 'EVENT',
-        startDate: '2026-11-20',
-        endDate: '2026-11-20',
+        startDate: tomorrow,
+        endDate: tomorrow,
         allDay: true,
         audience: 'ALL',
         isHoliday: false,
@@ -484,8 +487,8 @@ describe('Phase B2: Academic Setup & Calendar Module Suite', () => {
       await calendarService.createEvent(tenantId, {
         title: 'Guru Nanak Jayanti',
         type: 'HOLIDAY',
-        startDate: '2026-11-25',
-        endDate: '2026-11-25',
+        startDate: inFiveDays,
+        endDate: inFiveDays,
         allDay: true,
         isHoliday: true,
       });

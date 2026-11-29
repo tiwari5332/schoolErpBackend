@@ -263,18 +263,64 @@ export class FeesService {
   // STRUCTURES & REUSABLE FEE TEMPLATES
   // ----------------------------------------------------
 
+  private formatOrdinalDay(day: number): string {
+    const mod100 = day % 100;
+    if (mod100 >= 11 && mod100 <= 13) return `${day}th`;
+    switch (day % 10) {
+      case 1:
+        return `${day}st`;
+      case 2:
+        return `${day}nd`;
+      case 3:
+        return `${day}rd`;
+      default:
+        return `${day}th`;
+    }
+  }
+
+  private async getSchoolFeeDueSetting(tenantId: string): Promise<{ feeDueDay: number; scheduleLabel: string }> {
+    let feeDueDay = 10;
+    try {
+      const rows = await this.prisma.$queryRawUnsafe<any[]>(
+        `SELECT data FROM saas_tenant_preferences WHERE tenant_id = $1`,
+        tenantId,
+      );
+      if (rows && rows.length > 0 && rows[0]?.data?.feeDueDay !== undefined) {
+        const parsed = Number(rows[0].data.feeDueDay);
+        if (Number.isFinite(parsed)) {
+          feeDueDay = Math.min(28, Math.max(1, Math.trunc(parsed)));
+        }
+      }
+    } catch {
+      // safe fallback to default 10th
+    }
+    return {
+      feeDueDay,
+      scheduleLabel: `${this.formatOrdinalDay(feeDueDay)} of every month`,
+    };
+  }
+
+  private computePeriodDueDate(period: string | undefined, feeDueDay: number): string {
+    const cleanPeriod = period && /^\d{4}-\d{2}$/.test(period.trim())
+      ? period.trim()
+      : this.getCurrentMonthString();
+    return `${cleanPeriod}-${String(feeDueDay).padStart(2, '0')}`;
+  }
+
   async getStructures(tenantId: string, classId?: string) {
     const where: any = { tenantId };
     if (classId) where.classId = classId;
 
-    const structures = await this.prisma.saasFeeStructure.findMany({
-      where,
-      orderBy: { createdAt: 'desc' },
-    });
-
-    const classes = await this.prisma.schoolClass.findMany({
-      where: { tenantId },
-    });
+    const [{ feeDueDay, scheduleLabel }, structures, classes] = await Promise.all([
+      this.getSchoolFeeDueSetting(tenantId),
+      this.prisma.saasFeeStructure.findMany({
+        where,
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.prisma.schoolClass.findMany({
+        where: { tenantId },
+      }),
+    ]);
     const classMap = new Map(classes.map((c) => [c.id, c.name]));
 
     const items = structures.map((s: any) => {
@@ -300,7 +346,8 @@ export class FeesService {
         frequency: s.frequency,
         heads: Array.isArray(s.heads) ? s.heads : [],
         totalAmount: s.totalAmount,
-        dueDate: s.dueDate || null,
+        dueDate: scheduleLabel,
+        schoolFeeDueDay: feeDueDay,
         lateFeePerDay: Number(s.lateFeePerDay || 0),
         autoGenerateOnAdmission: s.autoGenerateOnAdmission !== false,
         isDefault: Boolean(s.isDefault),
@@ -312,7 +359,10 @@ export class FeesService {
 
   async createStructure(tenantId: string, dto: FeeStructureCreateDto) {
     const structureId = await this.idGen.nextId('FSTR', tenantId);
-    const { heads: headsWithNames, totalAmount } = await this.resolveFeeHeads(tenantId, dto.heads);
+    const [{ heads: headsWithNames, totalAmount }, { feeDueDay, scheduleLabel }] = await Promise.all([
+      this.resolveFeeHeads(tenantId, dto.heads),
+      this.getSchoolFeeDueSetting(tenantId),
+    ]);
 
     const applicableClassIds = Array.isArray(dto.applicableClassIds) && dto.applicableClassIds.length > 0
       ? dto.applicableClassIds
@@ -332,7 +382,7 @@ export class FeesService {
         applicableClassIds,
         heads: headsWithNames,
         totalAmount,
-        dueDate: dto.dueDate || '10th of every month',
+        dueDate: scheduleLabel,
         lateFeePerDay: Number(dto.lateFeePerDay || 0),
         autoGenerateOnAdmission: dto.autoGenerateOnAdmission !== false,
         isDefault: Boolean(dto.isDefault),
@@ -357,7 +407,7 @@ export class FeesService {
           : studentsRaw.filter((s) => targetClassIds.includes(s.classId));
 
       const currentPeriod = this.getCurrentMonthString();
-      const dueDate = dto.dueDate && /^\d{4}-\d{2}-\d{2}$/.test(dto.dueDate) ? dto.dueDate : `${currentPeriod}-10`;
+      const dueDate = this.computePeriodDueDate(currentPeriod, feeDueDay);
 
       for (const s of students) {
         for (const h of headsWithNames) {
@@ -415,13 +465,15 @@ export class FeesService {
       throw new DomainError('NOT_FOUND', 'Fee structure not found');
     }
 
+    const { scheduleLabel } = await this.getSchoolFeeDueSetting(tenantId);
+
     const updateData: any = {};
     if (dto.name !== undefined) updateData.name = dto.name;
     if (dto.classId !== undefined) updateData.classId = dto.classId;
     if (dto.applicableClassIds !== undefined) updateData.applicableClassIds = dto.applicableClassIds;
     if (dto.frequency !== undefined) updateData.frequency = dto.frequency;
     if (dto.description !== undefined) updateData.description = dto.description;
-    if (dto.dueDate !== undefined) updateData.dueDate = dto.dueDate;
+    updateData.dueDate = scheduleLabel;
     if (dto.lateFeePerDay !== undefined) updateData.lateFeePerDay = dto.lateFeePerDay;
     if (dto.autoGenerateOnAdmission !== undefined) updateData.autoGenerateOnAdmission = dto.autoGenerateOnAdmission;
     if (dto.isDefault !== undefined) updateData.isDefault = dto.isDefault;
@@ -478,17 +530,22 @@ export class FeesService {
 
     const ext = (student.extendedProfile && typeof student.extendedProfile === 'object') ? student.extendedProfile : {};
     const savedPlan = ext.feePlan || null;
-    const allStructures = await this.getStructures(tenantId);
+    const [{ feeDueDay, scheduleLabel }, allStructures] = await Promise.all([
+      this.getSchoolFeeDueSetting(tenantId),
+      this.getStructures(tenantId),
+    ]);
     const matchingClassTemplates = allStructures.items.filter(
       (st) => st.classId === student.classId || st.classId === 'ALL' || (Array.isArray(st.applicableClassIds) && st.applicableClassIds.includes(student.classId)),
     );
 
-    const activePlan = savedPlan || (matchingClassTemplates[0]
+    const activePlan = savedPlan
+      ? { ...savedPlan, dueDate: scheduleLabel }
+      : (matchingClassTemplates[0]
       ? {
           templateId: matchingClassTemplates[0].id,
           templateName: matchingClassTemplates[0].name,
           frequency: matchingClassTemplates[0].frequency,
-          dueDate: matchingClassTemplates[0].dueDate,
+          dueDate: scheduleLabel,
           heads: matchingClassTemplates[0].heads,
           discountType: 'NONE',
           discountValue: 0,
@@ -499,7 +556,7 @@ export class FeesService {
           templateId: null,
           templateName: 'Custom Fee Structure',
           frequency: 'MONTHLY',
-          dueDate: '10th of every month',
+          dueDate: scheduleLabel,
           heads: [],
           discountType: 'NONE',
           discountValue: 0,
@@ -518,6 +575,8 @@ export class FeesService {
       studentName: student.fullName,
       classId: student.classId,
       className: student.className,
+      schoolFeeDueDay: feeDueDay,
+      schoolFeeDueSchedule: scheduleLabel,
       plan: {
         ...activePlan,
         ...summary,
@@ -534,7 +593,10 @@ export class FeesService {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
 
-    const { heads: resolvedHeads } = await this.resolveFeeHeads(tenantId, dto.heads);
+    const [{ heads: resolvedHeads }, { scheduleLabel }] = await Promise.all([
+      this.resolveFeeHeads(tenantId, dto.heads),
+      this.getSchoolFeeDueSetting(tenantId),
+    ]);
     let templateName = dto.templateName;
     if (!templateName && dto.templateId) {
       const tpl = await this.prisma.saasFeeStructure.findFirst({ where: { id: dto.templateId, tenantId } });
@@ -551,7 +613,7 @@ export class FeesService {
       templateId: dto.templateId || null,
       templateName: templateName || 'Custom Fee Structure',
       frequency: dto.frequency || 'MONTHLY',
-      dueDate: dto.dueDate || '10th of every month',
+      dueDate: scheduleLabel,
       heads: resolvedHeads,
       discountType: dto.discountType || 'NONE',
       discountValue: Number(dto.discountValue || 0),
@@ -628,6 +690,9 @@ export class FeesService {
     const discountableHeads = activeHeads.filter((h: any) => h.isDiscountable !== false);
     const discountableBase = discountableHeads.reduce((s: number, h: any) => s + Number(h.amount || 0), 0);
 
+    const { feeDueDay } = await this.getSchoolFeeDueSetting(tenantId);
+    const resolvedDueDate = this.computePeriodDueDate(dto.period, feeDueDay);
+
     const createdLines: any[] = [];
     for (let i = 0; i < activeHeads.length; i++) {
       const h = activeHeads[i];
@@ -651,7 +716,7 @@ export class FeesService {
           structureId: plan.templateId || null,
           categoryName: h.categoryName || 'Tuition Fee',
           period: dto.period,
-          dueDate: dto.dueDate,
+          dueDate: resolvedDueDate,
           amount: headAmt,
           concession: headDiscount,
           lateFee: 0,
@@ -689,7 +754,7 @@ export class FeesService {
     return {
       studentId,
       period: dto.period,
-      dueDate: dto.dueDate,
+      dueDate: resolvedDueDate,
       grossAmount,
       discountAmount,
       netBilled: netAmount,
@@ -722,6 +787,9 @@ export class FeesService {
       if (def) categoryName = def.name;
     }
 
+    const { feeDueDay } = await this.getSchoolFeeDueSetting(tenantId);
+    const resolvedDueDate = this.computePeriodDueDate(dto.period, feeDueDay);
+
     const lineId = await this.idGen.nextId('FLN', tenantId);
     const line = await this.prisma.saasStudentFeeLine.create({
       data: {
@@ -731,7 +799,7 @@ export class FeesService {
         structureId: null,
         categoryName,
         period: dto.period,
-        dueDate: dto.dueDate,
+        dueDate: resolvedDueDate,
         amount: dto.amount,
         concession: 0,
         lateFee: 0,
@@ -1384,7 +1452,7 @@ export class FeesService {
   // ONLINE PAYMENTS
   // ----------------------------------------------------
 
-  async initiateOnlinePayment(tenantId: string, dto: FeeOnlineInitiateDto) {
+  async initiateOnlinePayment(_tenantId: string, dto: FeeOnlineInitiateDto) {
     const orderId = this.idGen.generate('ORD');
     return {
       orderId,

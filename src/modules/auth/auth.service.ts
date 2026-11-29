@@ -267,7 +267,7 @@ export class AuthService {
       }
 
       const maskedTarget = targetEmail
-        ? targetEmail.replace(/^(.)(.*)(@.*)$/, (_, a, b, c) => `${a}***${c}`)
+        ? targetEmail.replace(/^(.)(.*)(@.*)$/, (_, a, _b, c) => `${a}***${c}`)
         : 'registered email';
 
       return {

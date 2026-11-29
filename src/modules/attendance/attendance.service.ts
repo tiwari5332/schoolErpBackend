@@ -3,7 +3,6 @@ import { PrismaService } from '../../infra/db/prisma.service';
 import { MailService } from '../../infra/mail/mail.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
-import { DomainError } from '../../common/domain.error';
 import {
   StudentAttendanceGetQueryDto,
   StudentAttendanceMarkDto,

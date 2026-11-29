@@ -638,7 +638,7 @@ describe('Phase B8: Dashboard, Reports, Bulk, Settings & Portal Suite', () => {
 
     it('should manage school preferences and audit logs', async () => {
       const prefs = await settingsService.getPreferences(tenantId);
-      expect(prefs.admissionNoFormat).toBe('ADM-{YYYY}-{SEQ:4}');
+      expect(prefs.admissionNoFormat).toBe('{SCHOOL}-{SEQ:4}');
 
       const updatedPrefs = await settingsService.updatePreferences(tenantId, {
         lateFeeEnabled: true,

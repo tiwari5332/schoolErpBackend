@@ -27,6 +27,7 @@ export const PreferencesUpdateSchema = z.object({
     })
     .optional(),
   lateFeeEnabled: z.boolean().optional(),
+  feeDueDay: z.coerce.number().int().min(1).max(28).optional(),
   blockAdmitCardOnDues: z.boolean().optional(),
   concessionApprovalThresholdPercent: z.number().optional(),
   notifyParentOnAbsent: z.boolean().optional(),

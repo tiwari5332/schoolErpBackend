@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
@@ -19,11 +19,9 @@ import {
 
 @Injectable()
 export class ExamsService {
-  private readonly logger = new Logger(ExamsService.name);
-
   constructor(
     private readonly prisma: PrismaService,
-    private readonly clock: Clock,
+    _clock: Clock,
     private readonly idGen: IdGenerator,
   ) {}
 
@@ -401,7 +399,7 @@ export class ExamsService {
     return { locked: true };
   }
 
-  async unlockExamMarks(tenantId: string, examId: string, userId: string, dto: ExamMarksLockDto) {
+  async unlockExamMarks(tenantId: string, examId: string, _userId: string, dto: ExamMarksLockDto) {
     const { classId, subjectId } = dto;
 
     const paper = await this.prisma.saasExamPaper.findFirst({
@@ -422,7 +420,7 @@ export class ExamsService {
     return { unlocked: true };
   }
 
-  async importMarks(tenantId: string, examId: string, userId: string) {
+  async importMarks(_tenantId: string, _examId: string, _userId: string) {
     return {
       importId: this.idGen.generate('imp'),
       status: 'COMPLETED',
@@ -434,7 +432,7 @@ export class ExamsService {
   // PUBLISH / UNPUBLISH
   // ----------------------------------------------------
 
-  async publishExam(tenantId: string, examId: string, userId: string) {
+  async publishExam(tenantId: string, examId: string, _userId: string) {
     const exam = await this.prisma.saasExam.findFirst({
       where: { id: examId, tenantId },
     });
@@ -458,7 +456,7 @@ export class ExamsService {
     };
   }
 
-  async unpublishExam(tenantId: string, examId: string, userId: string) {
+  async unpublishExam(tenantId: string, examId: string, _userId: string) {
     const exam = await this.prisma.saasExam.findFirst({
       where: { id: examId, tenantId },
     });
@@ -618,7 +616,7 @@ export class ExamsService {
     };
   }
 
-  async generateReportCardsPdf(tenantId: string, examId: string, dto: ReportCardPdfBulkDto) {
+  async generateReportCardsPdf(_tenantId: string, examId: string, dto: ReportCardPdfBulkDto) {
     const count = Array.isArray(dto.studentIds) ? dto.studentIds.length : 0;
     return {
       pdfUrl: `/api/exams/${examId}/report-cards.pdf`,
@@ -626,7 +624,7 @@ export class ExamsService {
     };
   }
 
-  async generateAdmitCardsPdf(tenantId: string, examId: string, dto: AdmitCardsPdfDto) {
+  async generateAdmitCardsPdf(_tenantId: string, examId: string, dto: AdmitCardsPdfDto) {
     const count = Array.isArray(dto.studentIds) ? dto.studentIds.length : 0;
     return {
       pdfUrl: `/api/exams/${examId}/admit-cards.pdf`,

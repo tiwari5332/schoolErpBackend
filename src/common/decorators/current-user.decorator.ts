@@ -11,7 +11,7 @@ export interface CurrentUserPayload {
 }
 
 export const CurrentUser = createParamDecorator(
-  (data: unknown, ctx: ExecutionContext): CurrentUserPayload => {
+  (_data: unknown, ctx: ExecutionContext): CurrentUserPayload => {
     const request = ctx.switchToHttp().getRequest();
     if (request.user) {
       return {
@@ -34,13 +34,13 @@ export const CurrentUser = createParamDecorator(
 );
 
 export const TenantId = createParamDecorator(
-  (data: unknown, ctx: ExecutionContext) => {
+  (_data: unknown, _ctx: ExecutionContext) => {
     return TenantContext.getTenantId();
   },
 );
 
 export const SessionId = createParamDecorator(
-  (data: unknown, ctx: ExecutionContext) => {
+  (_data: unknown, _ctx: ExecutionContext) => {
     return TenantContext.getSessionId();
   },
 );

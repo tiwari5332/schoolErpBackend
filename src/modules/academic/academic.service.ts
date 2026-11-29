@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
@@ -40,7 +40,6 @@ export const DEFAULT_GRADE_SCALES = [
 
 @Injectable()
 export class AcademicService {
-  private readonly logger = new Logger(AcademicService.name);
   private schemaEnsured = false;
 
   constructor(

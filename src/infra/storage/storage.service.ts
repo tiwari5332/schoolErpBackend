@@ -2,7 +2,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { env } from '../../config/env.config';
 import { IdGenerator } from '../../common/id.generator';
 
 export interface UploadResult {
@@ -53,7 +52,7 @@ export class StorageService {
     buffer: Buffer,
     originalName: string,
     mimeType: string,
-    purpose: string,
+    _purpose: string,
   ): Promise<UploadResult> {
     const fileId = this.idGen.generate('fil');
     const ext = path.extname(originalName) || '';

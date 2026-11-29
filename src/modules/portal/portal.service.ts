@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { Clock } from '../../common/clock';
 import { IdGenerator } from '../../common/id.generator';
@@ -7,8 +7,6 @@ import { PortalLeaveApplyDto, PortalAttendanceQueryDto } from './dto/portal.dto'
 
 @Injectable()
 export class PortalService {
-  private readonly logger = new Logger(PortalService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly clock: Clock,
@@ -27,7 +25,7 @@ export class PortalService {
   // CHILDREN
   // ----------------------------------------------------
 
-  async getChildren(tenantId: string, parentUserId: string) {
+  async getChildren(tenantId: string, _parentUserId: string) {
     // Look up students for tenant.
     // In real mode, parentUserId could be matched in student.guardians JSON.
     const students = await this.prisma.saasStudent.findMany({

@@ -2,7 +2,6 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
-import { DomainError } from '../../common/domain.error';
 import {
   TrendQueryDto,
   ApprovalDecisionDto,
@@ -18,7 +17,7 @@ export class DashboardService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly clock: Clock,
-    private readonly idGen: IdGenerator,
+    _idGen: IdGenerator,
   ) {}
 
   private getTodayString(): string {
@@ -142,7 +141,7 @@ export class DashboardService {
     };
   }
 
-  async getQuickActions(tenantId: string, role: string) {
+  async getQuickActions(_tenantId: string, role: string) {
     const actions = [
       {
         key: 'add_student',
@@ -184,7 +183,7 @@ export class DashboardService {
   // CHARTS
   // ----------------------------------------------------
 
-  async getFeeTrend(tenantId: string, query: TrendQueryDto) {
+  async getFeeTrend(_tenantId: string, query: TrendQueryDto) {
     const range = query.range || '7d';
     const points: any[] = [];
     const baseDate = this.clock.now();
@@ -205,7 +204,7 @@ export class DashboardService {
     };
   }
 
-  async getAttendanceTrend(tenantId: string, query: TrendQueryDto) {
+  async getAttendanceTrend(_tenantId: string, query: TrendQueryDto) {
     const range = query.range || '7d';
     const points: any[] = [];
     const baseDate = this.clock.now();

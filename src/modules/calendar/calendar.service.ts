@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { Clock } from '../../common/clock';
 import { IdGenerator } from '../../common/id.generator';
@@ -12,8 +12,6 @@ import {
 
 @Injectable()
 export class CalendarService {
-  private readonly logger = new Logger(CalendarService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly clock: Clock,

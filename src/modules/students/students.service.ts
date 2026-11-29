@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as argon2 from 'argon2';
 import PDFDocument from 'pdfkit';
@@ -24,12 +24,11 @@ import {
 
 @Injectable()
 export class StudentsService {
-  private readonly logger = new Logger(StudentsService.name);
   private readonly idCardBatchCache = new Map<string, { tenantId: string; buffer: Buffer; fileName: string; createdAt: number }>();
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly clock: Clock,
+    _clock: Clock,
     private readonly idGen: IdGenerator,
     @Optional() private readonly mailService?: MailService,
   ) {}
@@ -40,6 +39,7 @@ export class StudentsService {
     const primaryGuardian = guardians.find((g: any) => g?.isPrimary) || guardians[0];
     return {
       id: s.id,
+      studentId: s.admissionNo,
       admissionNo: s.admissionNo,
       rollNo: s.rollNo || null,
       firstName: s.firstName,
@@ -223,10 +223,25 @@ export class StudentsService {
       const now = new Date();
       const currentPeriod = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
 
+      let feeDueDay = 10;
+      try {
+        const prefRows = await this.prisma.$queryRawUnsafe<any[]>(
+          `SELECT data FROM saas_tenant_preferences WHERE tenant_id = $1`,
+          tenantId,
+        );
+        if (prefRows && prefRows.length > 0 && prefRows[0]?.data?.feeDueDay !== undefined) {
+          const parsed = Number(prefRows[0].data.feeDueDay);
+          if (Number.isFinite(parsed)) {
+            feeDueDay = Math.min(28, Math.max(1, Math.trunc(parsed)));
+          }
+        }
+      } catch {
+        // fallback to default 10th
+      }
+      const dueDate = `${currentPeriod}-${String(feeDueDay).padStart(2, '0')}`;
+
       for (const structure of structures) {
         const heads = Array.isArray(structure.heads) ? (structure.heads as any[]) : [];
-        const rawDue = String(structure.dueDate || '');
-        const dueDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDue) ? rawDue : `${currentPeriod}-10`;
         for (const h of heads) {
           const amount = Number(h?.amount || 0);
           if (amount <= 0) continue;
@@ -414,7 +429,7 @@ export class StudentsService {
       where: { tenantId, admissionNo },
     });
     if (existing) {
-      throw new DomainError('DUPLICATE_ENTRY', `Student with admissionNo '${admissionNo}' already exists`);
+      throw new DomainError('DUPLICATE_ENTRY', `Student with Student ID '${admissionNo}' already exists`);
     }
 
     // 2. Check subscription limits
@@ -565,7 +580,7 @@ export class StudentsService {
               badgeText: 'Admission Confirmed',
               subject: `Admission Confirmation: ${student.fullName} (${student.admissionNo})`,
               heading: `Welcome to ${tenant?.name || 'Our School'}`,
-              body: `Dear Parent / Guardian,\n\nWe are pleased to confirm the enrollment of ${student.fullName} in ${className} (${sectionName}).\n\nAdmission Number: ${student.admissionNo}\nEnrollment Date: ${student.admissionDate}`,
+              body: `Dear Parent / Guardian,\n\nWe are pleased to confirm the enrollment of ${student.fullName} in ${className} (${sectionName}).\n\nStudent ID: ${student.admissionNo}\nEnrollment Date: ${student.admissionDate}`,
             }),
           ),
         );
@@ -1406,8 +1421,7 @@ export class StudentsService {
         const primaryName = guardians[0]?.name || '-';
         let rowY = photoY + photoSize + 48;
         const fields = [
-          ['Admission No', student.admissionNo || student.id],
-          ['Roll No', student.rollNo || '-'],
+          ['Student ID', student.admissionNo || student.id],
           ['DOB', student.dob || '-'],
           ['Blood Group', student.bloodGroup || '-'],
           ['Guardian', primaryName],
@@ -1477,11 +1491,21 @@ export class StudentsService {
       this.prisma.saasStudent.count({ where: { tenantId } }),
       this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { slug: true, name: true } }) ?? Promise.resolve(null),
     ]);
-    const schoolCode = IdGenerator.schoolCodeFromSlug(tenant?.slug || tenant?.name || tenantId);
-    const year = new Date().getFullYear();
-    const nextSeq = String(count + 1).padStart(4, '0');
+    const schoolCode = IdGenerator.schoolCodeFromSlug(tenant?.name || tenant?.slug || tenantId);
+    let seqNum = count + 1;
+    let candidate = `${schoolCode}-${String(seqNum).padStart(4, '0')}`;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const clash = await this.prisma.saasStudent.findFirst({
+        where: { tenantId, admissionNo: candidate },
+        select: { id: true },
+      });
+      if (!clash) break;
+      seqNum += 1;
+      candidate = `${schoolCode}-${String(seqNum).padStart(4, '0')}`;
+    }
     return {
-      admissionNo: `ADM-${schoolCode}-${year}-${nextSeq}`,
+      studentId: candidate,
+      admissionNo: candidate,
     };
   }
 

@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
@@ -97,8 +97,6 @@ export const PERMISSION_GROUPS_CATALOG = [
 
 @Injectable()
 export class RolesService {
-  private readonly logger = new Logger(RolesService.name);
-
   constructor(
     private readonly prisma: PrismaService,
     private readonly idGen: IdGenerator,

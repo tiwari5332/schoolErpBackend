@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { MailService } from '../../infra/mail/mail.service';
 import { IdGenerator } from '../../common/id.generator';
@@ -40,11 +40,9 @@ export const DEFAULT_TEMPLATES = [
 
 @Injectable()
 export class CommunicationService {
-  private readonly logger = new Logger(CommunicationService.name);
-
   constructor(
     private readonly prisma: PrismaService,
-    private readonly clock: Clock,
+    _clock: Clock,
     private readonly idGen: IdGenerator,
     @Optional() private readonly mailService?: MailService,
   ) {}

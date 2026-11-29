@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { MailService } from '../../infra/mail/mail.service';
 import { IdGenerator } from '../../common/id.generator';
@@ -13,8 +13,8 @@ import {
 } from './dto/settings.dto';
 
 export const DEFAULT_PREFERENCES = {
-  admissionNoFormat: 'ADM-{YYYY}-{SEQ:4}',
-  autoGenerateAdmissionNo: false,
+  admissionNoFormat: '{SCHOOL}-{SEQ:4}',
+  autoGenerateAdmissionNo: true,
   receiptNoFormat: 'RCPT-{YYYY}-{SEQ:5}',
   attendanceCutoffTime: '10:00',
   studentAttendancePolicy: {
@@ -23,6 +23,7 @@ export const DEFAULT_PREFERENCES = {
     lateMarksHalfDay: 3,
   },
   lateFeeEnabled: true,
+  feeDueDay: 10,
   blockAdmitCardOnDues: false,
   concessionApprovalThresholdPercent: 10,
   notifyParentOnAbsent: true,
@@ -35,11 +36,9 @@ export const DEFAULT_PREFERENCES = {
 
 @Injectable()
 export class SettingsService {
-  private readonly logger = new Logger(SettingsService.name);
-
   constructor(
     private readonly prisma: PrismaService,
-    private readonly clock: Clock,
+    _clock: Clock,
     private readonly idGen: IdGenerator,
     @Optional() private readonly mailService?: MailService,
   ) {}
@@ -242,7 +241,7 @@ export class SettingsService {
   // FILE UPLOAD
   // ----------------------------------------------------
 
-  async uploadFile(tenantId: string, userId: string, dto: FileUploadDto) {
+  async uploadFile(_tenantId: string, _userId: string, dto: FileUploadDto) {
     const fileId = this.idGen.generate('fil');
     const name = dto.name || 'document.pdf';
     return {

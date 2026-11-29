@@ -4,15 +4,8 @@ import { DiscoveryModule } from '@nestjs/core';
 
 // Infra
 import { InfraModule } from './infra/infra.module';
-import { PrismaService } from './infra/db/prisma.service';
-import { RedisService } from './infra/cache/redis.service';
-import { QueueService } from './infra/queue/queue.service';
-import { StorageService } from './infra/storage/storage.service';
 
 // Common
-import { Clock } from './common/clock';
-import { IdGenerator } from './common/id.generator';
-import { IdempotencyService } from './common/idempotency.service';
 import { EnvelopeInterceptor } from './common/envelope.interceptor';
 import { GlobalExceptionFilter } from './common/exception.filter';
 

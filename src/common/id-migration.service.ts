@@ -12,10 +12,7 @@ export class IdMigrationService implements OnModuleInit {
   private readonly logger = new Logger(IdMigrationService.name);
   private static readonly READABLE_PATTERN = /^[A-Z0-9]{2,8}-[A-Z0-9]{2,6}-\d{4,}$/;
 
-  constructor(
-    private readonly prisma: PrismaService,
-    private readonly idGen: IdGenerator,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
   async onModuleInit() {
     await this.migrateLegacyIdsSafely();

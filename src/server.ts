@@ -44,7 +44,7 @@ export async function bootstrapServer(): Promise<NestFastifyApplication> {
 
   // CORS configuration
   await app.register(cors as any, {
-    origin: (origin: string, cb: (err: Error | null, allow: boolean) => void) => {
+    origin: (_origin: string, cb: (err: Error | null, allow: boolean) => void) => {
       cb(null, true);
     },
     credentials: true,
