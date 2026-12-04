@@ -20,16 +20,30 @@ export function generateURI(opts: {
   }).toString();
 }
 
+export function generateSync(opts: {
+  secret: string;
+  [key: string]: unknown;
+}): string {
+  return new OTPAuth.TOTP({
+    ...DEFAULTS,
+    secret: OTPAuth.Secret.fromBase32(opts.secret),
+  }).generate();
+}
+
 export function verifySync(opts: {
   token: string;
   secret: string;
   window?: number;
   [key: string]: unknown;
-}): { valid: boolean } {
+}): { valid: boolean; timeStep?: number } {
   const delta = new OTPAuth.TOTP({
     ...DEFAULTS,
     secret: OTPAuth.Secret.fromBase32(opts.secret),
   }).validate({ token: opts.token, window: opts.window ?? 1 });
 
-  return { valid: delta !== null };
+  if (delta === null) {
+    return { valid: false };
+  }
+  const timeStep = Math.floor(Date.now() / (DEFAULTS.period * 1000)) + delta;
+  return { valid: true, timeStep };
 }

@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import crypto from 'crypto';
 import argon2 from 'argon2';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { MailService } from '../../infra/mail/mail.service';
@@ -139,13 +140,13 @@ export class OnboardingService {
   async registerSchool(dto: RegisterTenantDto) {
     let baseSlug = this.slugify(dto.schoolName);
     if (!baseSlug || baseSlug.length < 2) {
-      baseSlug = `school-${Math.floor(1000 + Math.random() * 9000)}`;
+      baseSlug = `school-${crypto.randomInt(1000, 10000)}`;
     }
 
     let slug = baseSlug;
     let existingSlug = await this.prisma.tenant.findUnique({ where: { slug } });
     if (existingSlug) {
-      slug = `${baseSlug}-${Math.floor(100 + Math.random() * 900)}`;
+      slug = `${baseSlug}-${crypto.randomInt(100, 1000)}`;
     }
 
     // Check email uniqueness
@@ -353,6 +354,8 @@ export class OnboardingService {
           adminName: result.user.name,
           schoolName: result.tenant.name,
           slug: result.tenant.slug,
+          schoolCode: result.tenant.id,
+          portalUrl: frontendUrl,
           loginUrl,
           planName: result.subscription.planName,
         })

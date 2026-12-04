@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
+import { assertTenantId } from '../../common/tenant-guard.util';
 import {
   SessionCreateDto,
   SessionRolloverDto,
@@ -231,15 +232,19 @@ export class AcademicService {
       throw new DomainError('NOT_FOUND', 'Target session not found');
     }
 
-    const classesCount = await this.prisma.schoolClass.count({ where: { tenantId } });
-    const subjectsCount = await this.prisma.schoolSubject.count({ where: { tenantId } });
+    const [classesCount, subjectsCount, feeStructuresCount, timetableEntriesCount] = await Promise.all([
+      this.prisma.schoolClass.count({ where: { tenantId } }),
+      this.prisma.schoolSubject.count({ where: { tenantId } }),
+      this.prisma.saasFeeStructure?.count ? this.prisma.saasFeeStructure.count({ where: { tenantId } }) : Promise.resolve(0),
+      this.prisma.saasTimetableEntry?.count ? this.prisma.saasTimetableEntry.count({ where: { tenantId } }) : Promise.resolve(0),
+    ]);
 
     return {
       copied: {
-        classes: classesCount || 12,
-        subjects: subjectsCount || 40,
-        feeStructures: 12,
-        timetableEntries: 480,
+        classes: classesCount,
+        subjects: subjectsCount,
+        feeStructures: feeStructuresCount,
+        timetableEntries: timetableEntriesCount,
       },
     };
   }
@@ -264,7 +269,12 @@ export class AcademicService {
   // CLASSES & SECTIONS
   // ----------------------------------------------------
 
-  private formatClass(c: any, extras?: { departmentId?: string | null; stream?: string }, studentCountMap?: Record<string, number>) {
+  private formatClass(
+    c: any,
+    extras?: { departmentId?: string | null; stream?: string },
+    studentCountMap?: Record<string, number>,
+    teacherNameMap?: Map<string, string>,
+  ) {
     return {
       id: c.id,
       name: c.name,
@@ -276,20 +286,158 @@ export class AcademicService {
         name: sec.name,
         capacity: sec.capacity,
         classTeacherId: sec.classTeacherId || null,
-        classTeacherName: sec.classTeacherName || null,
+        classTeacherName:
+          sec.classTeacherName ||
+          (sec.classTeacherId ? teacherNameMap?.get(sec.classTeacherId) || null : null),
         studentCount: studentCountMap?.[sec.id] ?? sec.studentCount ?? 0,
       })),
       subjectIds: Array.isArray(c.subjectIds) ? c.subjectIds : [],
     };
   }
 
-  async getClasses(tenantId: string) {
+  private async resolveStaffNamesByIds(tenantId: string, staffIds: string[]): Promise<Map<string, string>> {
+    const map = new Map<string, string>();
+    const unique = Array.from(new Set(staffIds.filter(Boolean)));
+    if (unique.length === 0) return map;
+
+    if (this.prisma.saasStaff?.findMany) {
+      const staff = await this.prisma.saasStaff.findMany({
+        where: { tenantId, id: { in: unique } },
+        select: { id: true, fullName: true },
+      });
+      for (const s of staff) {
+        map.set(s.id, s.fullName);
+      }
+      if (staff.length !== unique.length) {
+        const missing = unique.find((id) => !map.has(id));
+        if (missing) {
+          throw new DomainError('NOT_FOUND', `Assigned class teacher '${missing}' not found in this school`);
+        }
+      }
+    } else if (this.prisma.saasStaff?.findFirst) {
+      const found = await Promise.all(
+        unique.map((id) => this.prisma.saasStaff.findFirst({ where: { tenantId, id } })),
+      );
+      for (let i = 0; i < unique.length; i++) {
+        if (!found[i]) {
+          throw new DomainError('NOT_FOUND', `Assigned class teacher '${unique[i]}' not found in this school`);
+        }
+        map.set(unique[i], found[i]!.fullName);
+      }
+    }
+    return map;
+  }
+
+  private async resolveAssignedClassSectionScope(
+    tenantId: string,
+    userId: string,
+  ): Promise<{ classIds: Set<string>; sectionIds: Set<string> } | null> {
+    let staff = this.prisma.saasStaff?.findFirst
+      ? await this.prisma.saasStaff.findFirst({ where: { tenantId, userId } })
+      : null;
+
+    if (!staff && this.prisma.user) {
+      let user: any = null;
+      if (typeof this.prisma.user.findUnique === 'function') {
+        const found = await this.prisma.user.findUnique({ where: { id: userId } }).catch(() => null);
+        if (found && (!found.tenantId || found.tenantId === tenantId)) user = found;
+      } else if (typeof this.prisma.user.findFirst === 'function') {
+        user = await this.prisma.user.findFirst({ where: { id: userId, tenantId } }).catch(() => null);
+      }
+      if (user?.linkedStaffId && this.prisma.saasStaff?.findFirst) {
+        staff = await this.prisma.saasStaff.findFirst({ where: { id: user.linkedStaffId, tenantId } });
+      }
+      if (!staff && user?.email && this.prisma.saasStaff?.findFirst) {
+        staff = await this.prisma.saasStaff.findFirst({ where: { tenantId, email: user.email } });
+      }
+    }
+
+    if (!staff) return { classIds: new Set(), sectionIds: new Set() };
+
+    const classIds = new Set<string>();
+    const sectionIds = new Set<string>();
+    const assignments = Array.isArray(staff.assignments) ? (staff.assignments as any[]) : [];
+    for (const a of assignments) {
+      if (a?.classId) classIds.add(String(a.classId));
+      if (a?.sectionId) sectionIds.add(String(a.sectionId));
+    }
+
+    const [ctSections, ttEntries] = await Promise.all([
+      this.prisma.classSection?.findMany
+        ? this.prisma.classSection.findMany({
+            where: { tenantId, classTeacherId: staff.id },
+            select: { id: true, classId: true },
+          })
+        : Promise.resolve([]),
+      this.prisma.saasTimetableEntry?.findMany
+        ? this.prisma.saasTimetableEntry.findMany({
+            where: { tenantId, teacherId: staff.id },
+            select: { classId: true, sectionId: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    for (const sec of ctSections as any[]) {
+      if (sec?.classId) classIds.add(String(sec.classId));
+      if (sec?.id) sectionIds.add(String(sec.id));
+    }
+    for (const tt of ttEntries as any[]) {
+      if (tt?.classId) classIds.add(String(tt.classId));
+      if (tt?.sectionId) sectionIds.add(String(tt.sectionId));
+    }
+
+    if (typeof this.prisma.$queryRawUnsafe === 'function') {
+      try {
+        const ssmRows = await this.prisma.$queryRawUnsafe<any[]>(
+          `SELECT s.id as "sectionId", s.class_id as "classId"
+           FROM saas_section_subject_mappings m
+           JOIN class_sections s ON s.id = m.section_id AND s.tenant_id = m.tenant_id
+           WHERE m.tenant_id = $1 AND m.teacher_id = $2`,
+          tenantId,
+          staff.id,
+        );
+        for (const r of ssmRows || []) {
+          if (r?.classId) classIds.add(String(r.classId));
+          if (r?.sectionId) sectionIds.add(String(r.sectionId));
+        }
+      } catch {
+        // ignore in mocked tests
+      }
+    }
+
+    return { classIds, sectionIds };
+  }
+
+  async getClasses(
+    tenantId: string,
+    actor?: { userId?: string; roleKey?: string; assignedOnly?: boolean },
+  ) {
+    assertTenantId(tenantId);
     await this.ensureExtendedSchema();
     const classes = await this.prisma.schoolClass.findMany({
       where: { tenantId },
       include: { sections: true },
       orderBy: { displayOrder: 'asc' },
     });
+
+    const missingNameTeacherIds = Array.from(
+      new Set(
+        classes
+          .flatMap((c: any) => c.sections || [])
+          .filter((sec: any) => sec?.classTeacherId && !sec?.classTeacherName)
+          .map((sec: any) => String(sec.classTeacherId)),
+      ),
+    );
+    const teacherNameMap = new Map<string, string>();
+    if (missingNameTeacherIds.length > 0 && this.prisma.saasStaff?.findMany) {
+      const teachers = await this.prisma.saasStaff.findMany({
+        where: { tenantId, id: { in: missingNameTeacherIds } },
+        select: { id: true, fullName: true },
+      });
+      for (const t of teachers) {
+        teacherNameMap.set(t.id, t.fullName);
+      }
+    }
 
     const extrasMap: Record<string, { departmentId: string | null; stream: string }> = {};
     const studentCountMap: Record<string, number> = {};
@@ -302,7 +450,7 @@ export class AcademicService {
         extrasMap[r.id] = { departmentId: r.departmentId || null, stream: r.stream || 'General' };
       });
       const countRows: any[] = await this.prisma.$queryRawUnsafe(
-        `SELECT section_id as "sectionId", COUNT(*)::int as cnt FROM saas_students WHERE tenant_id = $1 AND section_id IS NOT NULL GROUP BY section_id`,
+        `SELECT section_id as "sectionId", COUNT(*)::int as cnt FROM saas_students WHERE tenant_id = $1 AND section_id IS NOT NULL AND status = 'ACTIVE' GROUP BY section_id`,
         tenantId,
       );
       countRows?.forEach((r) => {
@@ -312,14 +460,37 @@ export class AcademicService {
       // ignore in mocked tests
     }
 
+    let filteredClasses = classes;
+    if (actor?.assignedOnly && actor.userId) {
+      const role = String(actor.roleKey || '').toUpperCase();
+      const isAdmin = ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL'].includes(role);
+      if (!isAdmin) {
+        const scope = await this.resolveAssignedClassSectionScope(tenantId, actor.userId);
+        if (scope) {
+          filteredClasses = classes
+            .filter((c: any) => scope.classIds.has(c.id))
+            .map((c: any) => ({
+              ...c,
+              sections: (c.sections || []).filter((s: any) => scope.sectionIds.has(s.id)),
+            }))
+            .filter((c: any) => (c.sections || []).length > 0 || scope.classIds.has(c.id));
+        }
+      }
+    }
+
     return {
-      items: classes.map((c) => this.formatClass(c, extrasMap[c.id], studentCountMap)),
+      items: filteredClasses.map((c) => this.formatClass(c, extrasMap[c.id], studentCountMap, teacherNameMap)),
     };
   }
 
   async createClass(tenantId: string, dto: ClassCreateDto) {
+    assertTenantId(tenantId);
     await this.ensureExtendedSchema();
     const classId = await this.idGen.nextId('CLS', tenantId);
+    const teacherNameMap = await this.resolveStaffNamesByIds(
+      tenantId,
+      dto.sections.map((s) => s.classTeacherId || '').filter(Boolean),
+    );
 
     const sectionCreates = await Promise.all(
       dto.sections.map(async (sec) => ({
@@ -328,6 +499,7 @@ export class AcademicService {
         name: sec.name,
         capacity: sec.capacity || 40,
         classTeacherId: sec.classTeacherId || null,
+        classTeacherName: sec.classTeacherId ? teacherNameMap.get(sec.classTeacherId) || null : null,
       })),
     );
 
@@ -375,6 +547,10 @@ export class AcademicService {
     if (dto.displayOrder !== undefined) updateData.displayOrder = dto.displayOrder;
 
     if (dto.sections) {
+      const teacherNameMap = await this.resolveStaffNamesByIds(
+        tenantId,
+        dto.sections.map((s) => s.classTeacherId || '').filter(Boolean),
+      );
       await this.prisma.classSection.deleteMany({ where: { classId } });
       const sectionCreates = await Promise.all(
         dto.sections.map(async (sec) => ({
@@ -383,6 +559,7 @@ export class AcademicService {
           name: sec.name,
           capacity: sec.capacity || 40,
           classTeacherId: sec.classTeacherId || null,
+          classTeacherName: sec.classTeacherId ? teacherNameMap.get(sec.classTeacherId) || null : null,
         })),
       );
       updateData.sections = {
@@ -440,9 +617,15 @@ export class AcademicService {
     const sectionId = await this.idGen.nextId('SEC', tenantId);
     let classTeacherName: string | null = null;
     if (dto.classTeacherId) {
-      const staff = await this.prisma.saasStaff.findFirst({
-        where: { id: dto.classTeacherId, tenantId },
-      });
+      const hasStaffModel = typeof this.prisma.saasStaff?.findFirst === 'function';
+      const staff = hasStaffModel
+        ? await this.prisma.saasStaff.findFirst({
+            where: { id: dto.classTeacherId, tenantId },
+          })
+        : null;
+      if (hasStaffModel && !staff) {
+        throw new DomainError('NOT_FOUND', `Assigned class teacher '${dto.classTeacherId}' not found in this school`);
+      }
       classTeacherName = staff?.fullName || null;
     }
 
@@ -471,9 +654,15 @@ export class AcademicService {
     let classTeacherName: string | null | undefined = undefined;
     if (dto.classTeacherId !== undefined) {
       if (dto.classTeacherId) {
-        const staff = await this.prisma.saasStaff.findFirst({
-          where: { id: dto.classTeacherId, tenantId },
-        });
+        const hasStaffModel = typeof this.prisma.saasStaff?.findFirst === 'function';
+        const staff = hasStaffModel
+          ? await this.prisma.saasStaff.findFirst({
+              where: { id: dto.classTeacherId, tenantId },
+            })
+          : null;
+        if (hasStaffModel && !staff) {
+          throw new DomainError('NOT_FOUND', `Assigned class teacher '${dto.classTeacherId}' not found in this school`);
+        }
         classTeacherName = staff?.fullName || null;
       } else {
         classTeacherName = null;
@@ -1087,18 +1276,30 @@ export class AcademicService {
       return av.localeCompare(bv);
     });
 
-    const assignments: Array<{ studentId: string; rollNo: string; fullName: string }> = [];
-    for (let idx = 0; idx < sorted.length; idx++) {
-      const rollNo = String(idx + 1);
-      await this.prisma.saasStudent.update({
-        where: { id: sorted[idx].id },
-        data: { rollNo },
-      });
-      assignments.push({
-        studentId: sorted[idx].id,
-        rollNo,
-        fullName: sorted[idx].fullName,
-      });
+    const assignments = sorted.map((s, idx) => ({
+      studentId: s.id,
+      rollNo: String(idx + 1),
+      fullName: s.fullName,
+    }));
+
+    if (typeof (this.prisma as any).$transaction === 'function') {
+      await (this.prisma as any).$transaction(
+        assignments.map((a) =>
+          this.prisma.saasStudent.update({
+            where: { id: a.studentId },
+            data: { rollNo: a.rollNo },
+          }),
+        ),
+      );
+    } else {
+      await Promise.all(
+        assignments.map((a) =>
+          this.prisma.saasStudent.update({
+            where: { id: a.studentId },
+            data: { rollNo: a.rollNo },
+          }),
+        ),
+      );
     }
 
     return { sectionId, updatedCount: assignments.length, assignments };
@@ -1135,8 +1336,30 @@ export class AcademicService {
     sectionId: string,
     dto: SectionSubjectMappingUpsertDto,
   ) {
+    assertTenantId(tenantId);
     await this.ensureExtendedSchema();
+    const section = await this.prisma.classSection.findFirst({
+      where: { id: sectionId, tenantId },
+    });
+    if (!section) {
+      throw new DomainError('NOT_FOUND', 'Section not found');
+    }
+    const subject = await this.prisma.schoolSubject.findFirst({
+      where: { id: dto.subjectId, tenantId },
+    });
+    if (!subject) {
+      throw new DomainError('NOT_FOUND', 'Subject not found');
+    }
+
     const teacherId = !dto.teacherId || dto.teacherId === 'unassigned' ? null : dto.teacherId;
+    if (teacherId && this.prisma.saasStaff?.findFirst) {
+      const teacher = await this.prisma.saasStaff.findFirst({
+        where: { id: teacherId, tenantId },
+      });
+      if (!teacher) {
+        throw new DomainError('NOT_FOUND', 'Teacher not found in this school');
+      }
+    }
     const id = await this.idGen.nextId('SSM', tenantId);
 
     await this.prisma.$executeRawUnsafe(

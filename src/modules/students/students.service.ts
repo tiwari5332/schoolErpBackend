@@ -8,6 +8,7 @@ import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
+import { assertLinkedStudentAccess, assertTenantId } from '../../common/tenant-guard.util';
 import {
   StudentsQueryDto,
   StudentCreateDto,
@@ -35,6 +36,14 @@ export class StudentsService implements OnModuleInit {
 
   async onModuleInit() {
     await this.ensureStudentTables();
+  }
+
+  async assertStudentAccess(
+    tenantId: string,
+    actor: { userId?: string; roleKey?: string } | undefined,
+    studentId: string,
+  ) {
+    return assertLinkedStudentAccess(this.prisma, assertTenantId(tenantId), actor, studentId);
   }
 
   private async ensureStudentTables() {
@@ -305,30 +314,57 @@ export class StudentsService implements OnModuleInit {
       }
       const dueDate = `${currentPeriod}-${String(feeDueDay).padStart(2, '0')}`;
 
+      const pendingLines: Array<{
+        tenantId: string;
+        studentId: string;
+        structureId: string;
+        categoryName: string;
+        period: string;
+        dueDate: string;
+        amount: number;
+        concession: number;
+        lateFee: number;
+        paid: number;
+        balance: number;
+        status: string;
+      }> = [];
+
       for (const structure of structures) {
         const heads = Array.isArray(structure.heads) ? (structure.heads as any[]) : [];
         for (const h of heads) {
           const amount = Number(h?.amount || 0);
           if (amount <= 0) continue;
-          const lineId = await this.idGen.nextId('FLN', tenantId);
-          await this.prisma.saasStudentFeeLine.create({
-            data: {
-              id: lineId,
-              tenantId,
-              studentId,
-              structureId: structure.id,
-              categoryName: h.categoryName || 'Tuition Fee',
-              period: currentPeriod,
-              dueDate,
-              amount,
-              concession: 0,
-              lateFee: 0,
-              paid: 0,
-              balance: amount,
-              status: 'PENDING',
-            },
+          pendingLines.push({
+            tenantId,
+            studentId,
+            structureId: structure.id,
+            categoryName: h.categoryName || 'Tuition Fee',
+            period: currentPeriod,
+            dueDate,
+            amount,
+            concession: 0,
+            lateFee: 0,
+            paid: 0,
+            balance: amount,
+            status: 'PENDING',
           });
           totalAssigned += amount;
+        }
+      }
+
+      if (pendingLines.length > 0) {
+        const linesWithIds = await Promise.all(
+          pendingLines.map(async (line) => ({
+            id: await this.idGen.nextId('FLN', tenantId),
+            ...line,
+          })),
+        );
+        if (typeof (this.prisma.saasStudentFeeLine as any).createMany === 'function') {
+          await (this.prisma.saasStudentFeeLine as any).createMany({ data: linesWithIds });
+        } else {
+          await Promise.all(
+            linesWithIds.map((data) => this.prisma.saasStudentFeeLine.create({ data })),
+          );
         }
       }
 
@@ -438,8 +474,90 @@ export class StudentsService implements OnModuleInit {
     }
   }
 
-  async getStudents(tenantId: string, query: StudentsQueryDto) {
-    const { page, pageSize, q, classId, sectionId, sessionId, status, isPromoted, gender, feeDue, sortBy, sortOrder } = query;
+  private async resolveAssignedStudentScopes(
+    tenantId: string,
+    userId: string,
+  ): Promise<{ classIds: string[]; sectionIds: string[] }> {
+    let staff = this.prisma.saasStaff?.findFirst
+      ? await this.prisma.saasStaff.findFirst({ where: { tenantId, userId } })
+      : null;
+
+    if (!staff && this.prisma.user) {
+      let user: any = null;
+      if (typeof this.prisma.user.findUnique === 'function') {
+        const found = await this.prisma.user.findUnique({ where: { id: userId } }).catch(() => null);
+        if (found && (!found.tenantId || found.tenantId === tenantId)) user = found;
+      } else if (typeof this.prisma.user.findFirst === 'function') {
+        user = await this.prisma.user.findFirst({ where: { id: userId, tenantId } }).catch(() => null);
+      }
+      if (user?.linkedStaffId && this.prisma.saasStaff?.findFirst) {
+        staff = await this.prisma.saasStaff.findFirst({ where: { id: user.linkedStaffId, tenantId } });
+      }
+      if (!staff && user?.email && this.prisma.saasStaff?.findFirst) {
+        staff = await this.prisma.saasStaff.findFirst({ where: { tenantId, email: user.email } });
+      }
+    }
+
+    if (!staff) return { classIds: [], sectionIds: [] };
+
+    const classIds = new Set<string>();
+    const sectionIds = new Set<string>();
+    const assignments = Array.isArray(staff.assignments) ? (staff.assignments as any[]) : [];
+    for (const a of assignments) {
+      if (a?.sectionId) sectionIds.add(String(a.sectionId));
+      else if (a?.classId) classIds.add(String(a.classId));
+    }
+
+    const [ctSections, ttEntries] = await Promise.all([
+      this.prisma.classSection?.findMany
+        ? this.prisma.classSection.findMany({
+            where: { tenantId, classTeacherId: staff.id },
+            select: { id: true },
+          })
+        : Promise.resolve([]),
+      this.prisma.saasTimetableEntry?.findMany
+        ? this.prisma.saasTimetableEntry.findMany({
+            where: { tenantId, teacherId: staff.id },
+            select: { sectionId: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    for (const sec of ctSections as any[]) {
+      if (sec?.id) sectionIds.add(String(sec.id));
+    }
+    for (const tt of ttEntries as any[]) {
+      if (tt?.sectionId) sectionIds.add(String(tt.sectionId));
+    }
+
+    if (typeof this.prisma.$queryRawUnsafe === 'function') {
+      try {
+        const ssmRows = await this.prisma.$queryRawUnsafe<any[]>(
+          `SELECT section_id as "sectionId" FROM saas_section_subject_mappings WHERE tenant_id = $1 AND teacher_id = $2`,
+          tenantId,
+          staff.id,
+        );
+        for (const r of ssmRows || []) {
+          if (r?.sectionId) sectionIds.add(String(r.sectionId));
+        }
+      } catch {
+        // ignore in mocked tests
+      }
+    }
+
+    return {
+      classIds: Array.from(classIds),
+      sectionIds: Array.from(sectionIds),
+    };
+  }
+
+  async getStudents(
+    tenantId: string,
+    query: StudentsQueryDto,
+    actor?: { userId?: string; roleKey?: string },
+  ) {
+    assertTenantId(tenantId);
+    const { page, pageSize, q, classId, sectionId, sessionId, status, isPromoted, gender, feeDue, assignedOnly, sortBy, sortOrder } = query;
     const skip = (page - 1) * pageSize;
 
     const where: any = { tenantId };
@@ -450,13 +568,47 @@ export class StudentsService implements OnModuleInit {
     if (isPromoted !== undefined) where.isPromoted = isPromoted;
     if (gender) where.gender = gender;
     if (feeDue) where.feeDue = { gt: 0 };
+
+    const roleKey = String(actor?.roleKey || '').toUpperCase();
+    if (roleKey === 'PARENT' && actor?.userId && this.prisma.user) {
+      const parentUser = typeof this.prisma.user.findUnique === 'function'
+        ? await this.prisma.user.findUnique({ where: { id: actor.userId } }).catch(() => null)
+        : await this.prisma.user.findFirst({ where: { id: actor.userId, tenantId } }).catch(() => null);
+      const linkedIds = Array.isArray(parentUser?.linkedStudentIds) ? (parentUser.linkedStudentIds as string[]) : [];
+      if (!parentUser || (parentUser.tenantId && parentUser.tenantId !== tenantId) || linkedIds.length === 0) {
+        return {
+          items: [],
+          meta: createPaginationMeta(page, pageSize, 0),
+        };
+      }
+      where.id = { in: linkedIds };
+    } else if (assignedOnly && actor?.userId) {
+      const isAdmin = ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL'].includes(roleKey);
+      if (!isAdmin) {
+        const scope = await this.resolveAssignedStudentScopes(tenantId, actor.userId);
+        if (scope.sectionIds.length === 0 && scope.classIds.length === 0) {
+          return {
+            items: [],
+            meta: createPaginationMeta(page, pageSize, 0),
+          };
+        }
+        const scopeOr: any[] = [];
+        if (scope.sectionIds.length > 0) scopeOr.push({ sectionId: { in: scope.sectionIds } });
+        if (scope.classIds.length > 0) scopeOr.push({ classId: { in: scope.classIds } });
+        where.AND = [...(Array.isArray(where.AND) ? where.AND : []), { OR: scopeOr }];
+      }
+    }
+
     if (q) {
-      where.OR = [
-        { fullName: { contains: q, mode: 'insensitive' } },
-        { admissionNo: { contains: q, mode: 'insensitive' } },
-        { rollNo: { contains: q, mode: 'insensitive' } },
-        { email: { contains: q, mode: 'insensitive' } },
-      ];
+      const searchCond = {
+        OR: [
+          { fullName: { contains: q, mode: 'insensitive' } },
+          { admissionNo: { contains: q, mode: 'insensitive' } },
+          { rollNo: { contains: q, mode: 'insensitive' } },
+          { email: { contains: q, mode: 'insensitive' } },
+        ],
+      };
+      where.AND = [...(Array.isArray(where.AND) ? where.AND : []), searchCond];
     }
 
     const orderBy: any = {};
@@ -1333,18 +1485,22 @@ export class StudentsService implements OnModuleInit {
       orderBy: dto.sortBy === 'ADMISSION_NO' ? { admissionNo: 'asc' } : { fullName: 'asc' },
     });
 
-    const updates: Array<{ studentId: string; fullName: string; rollNo: string }> = [];
     let counter = dto.startFrom ?? 1;
-    for (const s of students) {
+    const updates = students.map((s) => {
       const numPart = String(counter).padStart(dto.padDigits ?? 2, '0');
       const rollNo = dto.prefix ? `${dto.prefix}${numPart}` : numPart;
-      await this.prisma.saasStudent.update({
-        where: { id: s.id },
-        data: { rollNo },
-      });
-      updates.push({ studentId: s.id, fullName: s.fullName, rollNo });
       counter++;
-    }
+      return { studentId: s.id, fullName: s.fullName, rollNo };
+    });
+
+    await Promise.all(
+      updates.map((u) =>
+        this.prisma.saasStudent.update({
+          where: { id: u.studentId },
+          data: { rollNo: u.rollNo },
+        }),
+      ),
+    );
 
     return {
       updatedCount: updates.length,
@@ -1528,12 +1684,18 @@ export class StudentsService implements OnModuleInit {
   }
 
   async generateIdCards(tenantId: string, dto: StudentIdCardsDto) {
+    assertTenantId(tenantId);
     const batchId = await this.idGen.nextId('IDC', tenantId);
     const { buffer, fileName, count } = await this.generateBatchIdCardsPdf(tenantId, dto);
-    // Clean stale entries older than 30 min
+    // Clean stale entries older than 30 min and cap cache size to prevent memory growth
     const cutoff = Date.now() - 30 * 60 * 1000;
     for (const [k, v] of this.idCardBatchCache.entries()) {
       if (v.createdAt < cutoff) this.idCardBatchCache.delete(k);
+    }
+    while (this.idCardBatchCache.size >= 100) {
+      const oldestKey = this.idCardBatchCache.keys().next().value;
+      if (!oldestKey) break;
+      this.idCardBatchCache.delete(oldestKey);
     }
     this.idCardBatchCache.set(batchId, { tenantId, buffer, fileName, createdAt: Date.now() });
     return {

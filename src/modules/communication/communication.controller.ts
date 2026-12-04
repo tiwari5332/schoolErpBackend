@@ -139,7 +139,7 @@ export class CommunicationController {
     @CurrentUser() user: CurrentUserPayload,
     @Param('threadId') threadId: string,
   ) {
-    return this.communicationService.getThreadMessages(user.tenantId, threadId);
+    return this.communicationService.getThreadMessages(user.tenantId, threadId, user.userId);
   }
 
   @Endpoint('THREAD_SEND')

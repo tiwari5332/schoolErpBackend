@@ -13,6 +13,7 @@ import {
 import { AcademicService } from './academic.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { RequirePermission } from '../../common/decorators/permissions.decorator';
 import {
   SessionCreateSchema,
   SessionRolloverSchema,
@@ -77,6 +78,7 @@ export class AcademicController {
     return this.academicService.getSessions(user.tenantId);
   }
 
+  @RequirePermission('academic.view')
   @Get('/academic-sessions')
   async getAcademicSessionsAlias(@CurrentUser() user: CurrentUserPayload) {
     return this.academicService.getSessions(user.tenantId);
@@ -93,6 +95,7 @@ export class AcademicController {
     return this.academicService.createSession(user.tenantId, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/academic-sessions')
   @HttpCode(HttpStatus.CREATED)
   async createSessionAlias(
@@ -112,6 +115,7 @@ export class AcademicController {
     return this.academicService.activateSession(user.tenantId, sessionId);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/academic-sessions/:sessionId/activate')
   @HttpCode(HttpStatus.OK)
   async activateSessionAlias(
@@ -121,6 +125,7 @@ export class AcademicController {
     return this.activateSession(user, sessionId);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/academic-sessions/:sessionId/set-current')
   @HttpCode(HttpStatus.OK)
   async setCurrentSessionAlias(
@@ -130,6 +135,7 @@ export class AcademicController {
     return this.activateSession(user, sessionId);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/academic/sessions/:sessionId/set-current')
   @HttpCode(HttpStatus.OK)
   async setCurrentAcademicSessionAlias(
@@ -151,6 +157,7 @@ export class AcademicController {
     return this.academicService.rolloverSession(user.tenantId, sessionId, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/academic-sessions/:sessionId/rollover')
   @HttpCode(HttpStatus.OK)
   async rolloverSessionAlias(
@@ -171,6 +178,7 @@ export class AcademicController {
     return this.academicService.lockSession(user.tenantId, sessionId);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/academic-sessions/:sessionId/lock')
   @HttpCode(HttpStatus.OK)
   async lockSessionAlias(
@@ -186,8 +194,15 @@ export class AcademicController {
 
   @Endpoint('CLASSES_LIST')
   @Get('/academic/classes')
-  async getClasses(@CurrentUser() user: CurrentUserPayload) {
-    return this.academicService.getClasses(user.tenantId);
+  async getClasses(
+    @CurrentUser() user: CurrentUserPayload,
+    @Query('assignedOnly') assignedOnly?: string,
+  ) {
+    return this.academicService.getClasses(user.tenantId, {
+      userId: user.userId,
+      roleKey: user.roleKey,
+      assignedOnly: assignedOnly === 'true' || assignedOnly === '1',
+    });
   }
 
   @Endpoint('CLASS_CREATE')
@@ -222,6 +237,7 @@ export class AcademicController {
     await this.academicService.deleteClass(user.tenantId, classId);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/academic/sections')
   @HttpCode(HttpStatus.CREATED)
   async createSection(
@@ -232,6 +248,7 @@ export class AcademicController {
     return this.academicService.createSection(user.tenantId, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Put('/academic/sections/:sectionId')
   async updateSection(
     @CurrentUser() user: CurrentUserPayload,
@@ -242,6 +259,7 @@ export class AcademicController {
     return this.academicService.updateSection(user.tenantId, sectionId, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Delete('/academic/sections/:sectionId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async deleteSection(
@@ -283,6 +301,7 @@ export class AcademicController {
     return this.academicService.updateSubject(user.tenantId, subjectId, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Delete('/academic/subjects/:subjectId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async deleteSubject(
@@ -324,6 +343,7 @@ export class AcademicController {
     return this.academicService.upsertGradeScale(user.tenantId, gradeScaleId, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Delete('/academic/grade-scales/:gradeScaleId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async deleteGradeScale(
@@ -337,6 +357,7 @@ export class AcademicController {
   // DEPARTMENTS
   // ----------------------------------------------------
 
+  @RequirePermission('academic.view')
   @Get('/academic/departments')
   async getDepartments(
     @CurrentUser() user: CurrentUserPayload,
@@ -345,6 +366,7 @@ export class AcademicController {
     return this.academicService.getDepartments(user.tenantId, status);
   }
 
+  @RequirePermission('academic.view')
   @Get('/departments')
   async getDepartmentsAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -353,6 +375,7 @@ export class AcademicController {
     return this.academicService.getDepartments(user.tenantId, status);
   }
 
+  @RequirePermission('academic.view')
   @Get('/staff/departments')
   async getStaffDepartmentsAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -361,6 +384,7 @@ export class AcademicController {
     return this.academicService.getDepartments(user.tenantId, status);
   }
 
+  @RequirePermission('academic.view')
   @Get('/academic/departments/:id')
   async getDepartment(
     @CurrentUser() user: CurrentUserPayload,
@@ -369,6 +393,7 @@ export class AcademicController {
     return this.academicService.getDepartment(user.tenantId, id);
   }
 
+  @RequirePermission('academic.view')
   @Get('/departments/:id')
   async getDepartmentAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -377,6 +402,7 @@ export class AcademicController {
     return this.academicService.getDepartment(user.tenantId, id);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/academic/departments')
   @HttpCode(HttpStatus.CREATED)
   async createDepartment(
@@ -387,6 +413,7 @@ export class AcademicController {
     return this.academicService.createDepartment(user.tenantId, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/departments')
   @HttpCode(HttpStatus.CREATED)
   async createDepartmentAlias(
@@ -397,6 +424,7 @@ export class AcademicController {
     return this.academicService.createDepartment(user.tenantId, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/staff/departments')
   @HttpCode(HttpStatus.CREATED)
   async createStaffDepartmentAlias(
@@ -407,6 +435,7 @@ export class AcademicController {
     return this.academicService.createDepartment(user.tenantId, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Put('/academic/departments/:id')
   async updateDepartment(
     @CurrentUser() user: CurrentUserPayload,
@@ -417,6 +446,7 @@ export class AcademicController {
     return this.academicService.updateDepartment(user.tenantId, id, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Put('/departments/:id')
   async updateDepartmentAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -427,6 +457,7 @@ export class AcademicController {
     return this.academicService.updateDepartment(user.tenantId, id, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Put('/staff/departments/:id')
   async updateStaffDepartmentAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -437,6 +468,7 @@ export class AcademicController {
     return this.academicService.updateDepartment(user.tenantId, id, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Delete('/academic/departments/:id')
   @HttpCode(HttpStatus.OK)
   async deleteDepartment(
@@ -446,6 +478,7 @@ export class AcademicController {
     return this.academicService.deleteDepartment(user.tenantId, id);
   }
 
+  @RequirePermission('academic.manage')
   @Delete('/departments/:id')
   @HttpCode(HttpStatus.OK)
   async deleteDepartmentAlias(
@@ -455,6 +488,7 @@ export class AcademicController {
     return this.academicService.deleteDepartment(user.tenantId, id);
   }
 
+  @RequirePermission('academic.manage')
   @Delete('/staff/departments/:id')
   @HttpCode(HttpStatus.OK)
   async deleteStaffDepartmentAlias(
@@ -468,6 +502,7 @@ export class AcademicController {
   // SECTION STUDENT MAPPING, ROLL NUMBERS & SUBJECT MAPPINGS
   // ----------------------------------------------------
 
+  @RequirePermission('academic.manage')
   @Post('/academic/sections/:sectionId/students/assign')
   @HttpCode(HttpStatus.OK)
   async assignStudentsToSection(
@@ -479,6 +514,7 @@ export class AcademicController {
     return this.academicService.assignStudentsToSection(user.tenantId, sectionId, dto.studentIds);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/academic/sections/:sectionId/students/unassign')
   @HttpCode(HttpStatus.OK)
   async unassignStudentsFromSection(
@@ -490,6 +526,7 @@ export class AcademicController {
     return this.academicService.unassignStudentsFromSection(user.tenantId, sectionId, dto.studentIds);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/academic/sections/:sectionId/roll-numbers/generate')
   @HttpCode(HttpStatus.OK)
   async generateRollNumbers(
@@ -501,11 +538,13 @@ export class AcademicController {
     return this.academicService.generateSectionRollNumbers(user.tenantId, sectionId, dto.sortBy);
   }
 
+  @RequirePermission('academic.view')
   @Get('/academic/subject-mappings')
   async getSubjectMappings(@CurrentUser() user: CurrentUserPayload) {
     return this.academicService.getSubjectMappings(user.tenantId);
   }
 
+  @RequirePermission('academic.manage')
   @Put('/academic/sections/:sectionId/subject-mappings')
   async upsertSubjectMapping(
     @CurrentUser() user: CurrentUserPayload,
@@ -520,11 +559,13 @@ export class AcademicController {
   // CLASSROOMS & HOUSES
   // ----------------------------------------------------
 
+  @RequirePermission('academic.view')
   @Get('/academic/rooms')
   async getRooms(@CurrentUser() user: CurrentUserPayload) {
     return this.academicService.getRooms(user.tenantId);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/academic/rooms')
   @HttpCode(HttpStatus.CREATED)
   async createRoom(@CurrentUser() user: CurrentUserPayload, @Body() body: unknown) {
@@ -532,17 +573,20 @@ export class AcademicController {
     return this.academicService.createRoom(user.tenantId, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Delete('/academic/rooms/:roomId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async deleteRoom(@CurrentUser() user: CurrentUserPayload, @Param('roomId') roomId: string) {
     await this.academicService.deleteRoom(user.tenantId, roomId);
   }
 
+  @RequirePermission('academic.view')
   @Get('/academic/houses')
   async getHouses(@CurrentUser() user: CurrentUserPayload) {
     return this.academicService.getHouses(user.tenantId);
   }
 
+  @RequirePermission('academic.manage')
   @Post('/academic/houses')
   @HttpCode(HttpStatus.CREATED)
   async createHouse(@CurrentUser() user: CurrentUserPayload, @Body() body: unknown) {
@@ -550,6 +594,7 @@ export class AcademicController {
     return this.academicService.createHouse(user.tenantId, dto);
   }
 
+  @RequirePermission('academic.manage')
   @Delete('/academic/houses/:houseId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async deleteHouse(@CurrentUser() user: CurrentUserPayload, @Param('houseId') houseId: string) {

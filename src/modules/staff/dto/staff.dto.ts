@@ -14,7 +14,10 @@ export type StaffQueryDto = z.infer<typeof StaffQuerySchema>;
 export const StaffAssignmentSchema = z.object({
   classId: z.string().min(1),
   sectionId: z.string().min(1),
-  subjectId: z.string().min(1),
+  subjectId: z.string().optional().default(''),
+  className: z.string().optional(),
+  sectionName: z.string().optional(),
+  subjectName: z.string().optional(),
   isClassTeacher: z.boolean().optional().default(false),
 });
 
@@ -98,6 +101,10 @@ export const StaffExtendedFieldsSchema = z.object({
   photoUrl: z.string().optional(),
   achievements: z.array(z.string()).optional(),
   notes: z.string().optional(),
+  payrollPin: z
+    .union([z.string().trim().regex(/^\d{4}$/, 'payrollPin must be a 4-digit PIN'), z.literal('')])
+    .nullable()
+    .optional(),
 });
 
 export const StaffCreateSchema = StaffExtendedFieldsSchema.extend({
@@ -113,9 +120,14 @@ export const StaffCreateSchema = StaffExtendedFieldsSchema.extend({
   joiningDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'joiningDate must be YYYY-MM-DD'),
   qualification: z.string().optional(),
   salaryGrade: z.string().max(50, 'salaryGrade must be at most 50 characters').nullable().optional(),
-  roleId: z.string().min(1, 'roleId is required'),
+  roleId: z.string().optional().default(''),
+  roleKey: z.string().optional(),
+  roleName: z.string().optional(),
   createLogin: z.boolean().optional(),
   assignments: z.array(StaffAssignmentSchema).optional().default([]),
+}).refine((data) => Boolean(String(data.roleId || '').trim() || String(data.roleKey || '').trim()), {
+  message: 'roleId is required',
+  path: ['roleId'],
 });
 
 export type StaffCreateDto = z.infer<typeof StaffCreateSchema>;
@@ -133,6 +145,8 @@ export const StaffUpdateSchema = StaffExtendedFieldsSchema.extend({
   phone: z.string().optional(),
   salaryGrade: z.string().max(50, 'salaryGrade must be at most 50 characters').nullable().optional(),
   roleId: z.string().optional(),
+  roleKey: z.string().optional(),
+  roleName: z.string().optional(),
   assignments: z.array(StaffAssignmentSchema).optional(),
 });
 
@@ -179,6 +193,8 @@ export const PayrollQuerySchema = z.object({
   month: z.string().optional(),
   staffId: z.string().optional(),
   status: z.string().optional(),
+  page: z.coerce.number().int().positive().optional(),
+  pageSize: z.coerce.number().int().positive().max(200).optional(),
 });
 
 export type PayrollQueryDto = z.infer<typeof PayrollQuerySchema>;

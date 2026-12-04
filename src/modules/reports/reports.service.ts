@@ -80,12 +80,15 @@ export class ReportsService {
     }
 
     if (reportKey === 'fee_dues') {
-      const defaulters = await this.prisma.saasStudent.findMany({
-        where: { tenantId, status: 'ACTIVE', feeDue: { gt: 0 } },
-        orderBy: { feeDue: 'desc' },
-        skip,
-        take: pageSize,
-      });
+      const [defaulters, total] = await Promise.all([
+        this.prisma.saasStudent.findMany({
+          where: { tenantId, status: 'ACTIVE', feeDue: { gt: 0 } },
+          orderBy: { feeDue: 'desc' },
+          skip,
+          take: pageSize,
+        }),
+        this.prisma.saasStudent.count({ where: { tenantId, status: 'ACTIVE', feeDue: { gt: 0 } } }),
+      ]);
       const totalDues = defaulters.reduce((s, d) => s + Number(d.feeDue || 0), 0);
       return {
         title: 'Outstanding Fee Dues',
@@ -113,9 +116,9 @@ export class ReportsService {
             dueDate: 'Due Immediately',
           };
         }),
-        totals: { admissionNo: `Defaulters: ${defaulters.length}`, balance: totalDues },
-        stats: { totalRecords: defaulters.length, primaryMetricLabel: 'Total Pending Dues', primaryMetricValue: `₹${totalDues.toLocaleString('en-IN')}`, secondaryMetricLabel: 'Students with Dues', secondaryMetricValue: String(defaulters.length) },
-        meta: createPaginationMeta(page, pageSize, defaulters.length),
+        totals: { admissionNo: `Defaulters: ${total}`, balance: totalDues },
+        stats: { totalRecords: total, primaryMetricLabel: 'Total Pending Dues', primaryMetricValue: `₹${totalDues.toLocaleString('en-IN')}`, secondaryMetricLabel: 'Students with Dues', secondaryMetricValue: String(total) },
+        meta: createPaginationMeta(page, pageSize, total),
       };
     }
 
@@ -124,21 +127,27 @@ export class ReportsService {
         this.prisma.schoolClass.findMany({ where: { tenantId }, include: { sections: true }, orderBy: { displayOrder: 'asc' } }),
         this.prisma.saasStudent.findMany({ where: { tenantId, status: 'ACTIVE' }, select: { sectionId: true, gender: true } }),
       ]);
+      const secStats = new Map<string, { boys: number; total: number }>();
+      for (const s of students) {
+        const cur = secStats.get(s.sectionId) || { boys: 0, total: 0 };
+        cur.total += 1;
+        if (String(s.gender).toUpperCase() === 'MALE') cur.boys += 1;
+        secStats.set(s.sectionId, cur);
+      }
       const rows = classes.flatMap((c) =>
         (c.sections || []).map((sec) => {
-          const inSec = students.filter((s) => s.sectionId === sec.id);
-          const boys = inSec.filter((s) => String(s.gender).toUpperCase() === 'MALE').length;
-          const girls = inSec.length - boys;
+          const st = secStats.get(sec.id) || { boys: 0, total: 0 };
+          const girls = st.total - st.boys;
           const cap = sec.capacity || 40;
           return {
             grade: c.name,
             section: sec.name,
             classTeacher: sec.classTeacherName || 'Unassigned',
-            boys,
+            boys: st.boys,
             girls,
-            total: inSec.length,
+            total: st.total,
             capacity: cap,
-            occupancy: `${Math.round((inSec.length / cap) * 100)}%`,
+            occupancy: `${Math.round((st.total / cap) * 100)}%`,
           };
         })
       );
@@ -156,8 +165,9 @@ export class ReportsService {
     }
 
     if (reportKey === 'student_attendance' || reportKey === 'attendance-monthly') {
-      const [students, att] = await Promise.all([
+      const [students, totalStudents, att] = await Promise.all([
         this.prisma.saasStudent.findMany({ where: { tenantId, status: 'ACTIVE' }, skip, take: pageSize }),
+        this.prisma.saasStudent.count({ where: { tenantId, status: 'ACTIVE' } }),
         this.prisma.saasStudentAttendance.findMany({ where: { tenantId }, select: { studentId: true, status: true } }),
       ]);
       const byStu: Record<string, { p: number; t: number }> = {};
@@ -186,20 +196,29 @@ export class ReportsService {
         filtersApplied,
         columns: [],
         rows,
-        totals: { admissionNo: `Students: ${rows.length}` },
-        stats: { totalRecords: rows.length, primaryMetricLabel: 'Attendance Logs', primaryMetricValue: String(att.length), secondaryMetricLabel: 'Students Evaluated', secondaryMetricValue: String(rows.length) },
-        meta: createPaginationMeta(page, pageSize, rows.length),
+        totals: { admissionNo: `Students: ${totalStudents}` },
+        stats: { totalRecords: totalStudents, primaryMetricLabel: 'Attendance Logs', primaryMetricValue: String(att.length), secondaryMetricLabel: 'Students Evaluated', secondaryMetricValue: String(totalStudents) },
+        meta: createPaginationMeta(page, pageSize, totalStudents),
       };
     }
 
     if (reportKey === 'staff_list' || reportKey === 'staff-directory' || reportKey === 'staff_attendance') {
-      const [staff, staffAtt] = await Promise.all([
+      const [staff, totalStaff, staffAtt] = await Promise.all([
         this.prisma.saasStaff.findMany({ where: { tenantId }, skip, take: pageSize }),
+        this.prisma.saasStaff.count({ where: { tenantId } }),
         this.prisma.saasStaffAttendance.findMany({ where: { tenantId }, select: { staffId: true, status: true } }),
       ]);
+      const attStatsByStaff = new Map<string, { total: number; present: number; leave: number; absent: number }>();
+      for (const a of staffAtt) {
+        const cur = attStatsByStaff.get(a.staffId) || { total: 0, present: 0, leave: 0, absent: 0 };
+        cur.total += 1;
+        if (a.status === 'PRESENT') cur.present += 1;
+        else if (a.status === 'ON_LEAVE') cur.leave += 1;
+        else if (a.status === 'ABSENT') cur.absent += 1;
+        attStatsByStaff.set(a.staffId, cur);
+      }
       const rows = staff.map((st) => {
-        const logs = staffAtt.filter((a) => a.staffId === st.id);
-        const present = logs.filter((l) => l.status === 'PRESENT').length;
+        const logs = attStatsByStaff.get(st.id) || { total: 0, present: 0, leave: 0, absent: 0 };
         return {
           staffId: st.employeeCode || st.id,
           name: st.fullName,
@@ -209,11 +228,11 @@ export class ReportsService {
           mobile: st.phone,
           email: st.email || '—',
           status: st.status,
-          workingDays: logs.length,
-          daysPresent: present,
-          paidLeaves: logs.filter((l) => l.status === 'ON_LEAVE').length,
-          unpaidLeaves: logs.filter((l) => l.status === 'ABSENT').length,
-          attendanceRate: logs.length > 0 ? `${Math.round((present / logs.length) * 100)}%` : '0%',
+          workingDays: logs.total,
+          daysPresent: logs.present,
+          paidLeaves: logs.leave,
+          unpaidLeaves: logs.absent,
+          attendanceRate: logs.total > 0 ? `${Math.round((logs.present / logs.total) * 100)}%` : '0%',
         };
       });
       return {
@@ -222,8 +241,8 @@ export class ReportsService {
         filtersApplied,
         columns: [],
         rows,
-        stats: { totalRecords: rows.length, primaryMetricLabel: 'Total Staff', primaryMetricValue: String(rows.length), secondaryMetricLabel: 'Active Staff', secondaryMetricValue: String(rows.filter((r) => r.status === 'ACTIVE').length) },
-        meta: createPaginationMeta(page, pageSize, rows.length),
+        stats: { totalRecords: totalStaff, primaryMetricLabel: 'Total Staff', primaryMetricValue: String(totalStaff), secondaryMetricLabel: 'Active Staff', secondaryMetricValue: String(rows.filter((r) => r.status === 'ACTIVE').length) },
+        meta: createPaginationMeta(page, pageSize, totalStaff),
       };
     }
 
@@ -233,17 +252,23 @@ export class ReportsService {
         this.prisma.saasStudent.findMany({ where: { tenantId, status: 'ACTIVE' } }),
         this.prisma.saasExamPaper.findMany({ where: { tenantId } }),
       ]);
+      const paperById = new Map(papers.map((pp) => [pp.id, pp]));
+      const paperBySubj = new Map(papers.map((pp) => [pp.subjectId, pp]));
+      const studentMap = new Map(students.map((s) => [s.id, s]));
+
       const studentTotals = new Map<string, { got: number; max: number }>();
       for (const m of marks) {
-        const p = papers.find((pp) => pp.id === m.paperId || pp.subjectId === m.subjectId);
+        const p = (m.paperId ? paperById.get(m.paperId) : undefined) || paperBySubj.get(m.subjectId);
         const prev = studentTotals.get(m.studentId) || { got: 0, max: 0 };
         studentTotals.set(m.studentId, {
           got: prev.got + (m.isAbsent ? 0 : Number(m.marks || 0)),
           max: prev.max + Number(p?.maxMarks || 100),
         });
       }
-      const rows = Array.from(studentTotals.entries()).map(([sid, tot], idx) => {
-        const st = students.find((s) => s.id === sid);
+      const allEntries = Array.from(studentTotals.entries());
+      const pagedEntries = allEntries.slice(skip, skip + pageSize);
+      const rows = pagedEntries.map(([sid, tot], idx) => {
+        const st = studentMap.get(sid);
         const pct = tot.max > 0 ? Math.round((tot.got / tot.max) * 100) : 0;
         return {
           rollNo: st?.rollNo || '-',
@@ -253,7 +278,7 @@ export class ReportsService {
           maxMarks: tot.max,
           percentage: `${pct}%`,
           grade: pct >= 90 ? 'A1' : pct >= 75 ? 'A2' : pct >= 60 ? 'B1' : pct >= 33 ? 'C1' : 'E',
-          rank: idx + 1,
+          rank: skip + idx + 1,
           status: pct >= 33 ? 'PASSED' : 'NEEDS REVIEW',
         };
       });
@@ -263,8 +288,8 @@ export class ReportsService {
         filtersApplied,
         columns: [],
         rows,
-        stats: { totalRecords: rows.length, primaryMetricLabel: 'Evaluated Students', primaryMetricValue: String(rows.length), secondaryMetricLabel: 'Marks Entries', secondaryMetricValue: String(marks.length) },
-        meta: createPaginationMeta(page, pageSize, rows.length),
+        stats: { totalRecords: allEntries.length, primaryMetricLabel: 'Evaluated Students', primaryMetricValue: String(allEntries.length), secondaryMetricLabel: 'Marks Entries', secondaryMetricValue: String(marks.length) },
+        meta: createPaginationMeta(page, pageSize, allEntries.length),
       };
     }
 

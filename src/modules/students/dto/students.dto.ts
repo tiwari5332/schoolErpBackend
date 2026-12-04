@@ -11,6 +11,7 @@ export const StudentsQuerySchema = z.object({
   isPromoted: z.coerce.boolean().optional(),
   gender: z.string().optional(),
   feeDue: z.coerce.boolean().optional(),
+  assignedOnly: z.coerce.boolean().optional(),
   sortBy: z.string().optional().default('fullName'),
   sortOrder: z.enum(['asc', 'desc']).optional().default('asc'),
 });

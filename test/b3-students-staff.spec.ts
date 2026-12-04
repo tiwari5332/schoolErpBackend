@@ -179,6 +179,16 @@ describe('Phase B3: Students & Staff Module Suite', () => {
       },
       user: {
         findFirst: vi.fn(async ({ where }: any) => {
+          if (where.OR && Array.isArray(where.OR)) {
+            return mockUsers.find((u) => {
+              if (where.tenantId && u.tenantId !== where.tenantId) return false;
+              return where.OR.some(
+                (cond: any) =>
+                  (cond.linkedStaffId && u.linkedStaffId === cond.linkedStaffId) ||
+                  (cond.email && u.email === cond.email),
+              );
+            });
+          }
           return mockUsers.find((u) => u.email === where.email && u.tenantId === where.tenantId);
         }),
         create: vi.fn(async ({ data }: any) => {
@@ -186,7 +196,22 @@ describe('Phase B3: Students & Staff Module Suite', () => {
           mockUsers.push(u);
           return u;
         }),
+        update: vi.fn(async ({ where, data }: any) => {
+          const idx = mockUsers.findIndex((u) => u.id === where.id);
+          if (idx !== -1) {
+            mockUsers[idx] = { ...mockUsers[idx], ...data, updatedAt: new Date() };
+            return mockUsers[idx];
+          }
+          return null;
+        }),
       },
+      refreshToken: {
+        updateMany: vi.fn(async () => ({ count: 1 })),
+      },
+      auditLog: {
+        create: vi.fn(async ({ data }: any) => data),
+      },
+      $transaction: vi.fn(async (cb: any) => cb(mockPrisma)),
     };
   };
 
@@ -735,6 +760,169 @@ describe('Phase B3: Students & Staff Module Suite', () => {
       expect(item.netSalary).toBeLessThan(24000);
       expect(item.breakdown.holidayDays).toBe(1);
       expect(item.breakdown.lopDeduction).toBeGreaterThan(2000);
+    });
+
+    it('should create login with mustChangePassword=true and send portal invitation email with ID and dummy password on teacher onboard', async () => {
+      const mockMailService = {
+        sendPortalInvitationEmail: vi.fn().mockResolvedValue(true),
+      } as any;
+      const svcWithMail = new StaffService(mockPrisma as any, clock, idGen, mockMailService);
+
+      const created = await svcWithMail.createStaff(tenantId, {
+        employeeCode: 'EMP-099',
+        firstName: 'Meera',
+        lastName: 'Nair',
+        gender: 'FEMALE',
+        dob: '1992-03-10',
+        email: 'meera.nair@sunrise.edu',
+        phone: '9876543299',
+        designation: 'Mathematics Teacher',
+        department: 'Mathematics',
+        joiningDate: '2026-12-01',
+        roleId: 'rol_teacher',
+        assignments: [],
+      });
+
+      expect(created.employeeCode).toBe('EMP-099');
+      expect(created.userId).toBeTruthy();
+
+      const createdUser = mockUsers.find((u) => u.email === 'meera.nair@sunrise.edu');
+      expect(createdUser).toBeDefined();
+      expect(createdUser.mustChangePassword).toBe(true);
+
+      expect(mockMailService.sendPortalInvitationEmail).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toEmail: 'meera.nair@sunrise.edu',
+          userName: 'Meera Nair',
+          roleName: 'Teacher',
+          userId: 'EMP-099',
+          tempPassword: expect.any(String),
+          loginUrl: expect.stringContaining('/login'),
+        }),
+      );
+    });
+
+    it('allows School Admin to reset staff password, revokes refresh tokens, sets mustChangePassword=true, and emails temporary password', async () => {
+      const mockMailService = {
+        sendPortalInvitationEmail: vi.fn().mockResolvedValue(true),
+        sendMailDetailed: vi.fn().mockResolvedValue({ sent: true }),
+      } as any;
+      const svcWithMail = new StaffService(mockPrisma as any, clock, idGen, mockMailService);
+
+      const created = await svcWithMail.createStaff(tenantId, {
+        employeeCode: 'EMP-100',
+        firstName: 'Arjun',
+        lastName: 'Mehta',
+        gender: 'MALE',
+        dob: '1990-05-12',
+        email: 'arjun.mehta@sunrise.edu',
+        phone: '9876543210',
+        designation: 'Physics Teacher',
+        department: 'Science',
+        joiningDate: '2026-12-01',
+        roleId: 'rol_teacher',
+        assignments: [],
+      });
+
+      const beforeUser = mockUsers.find((u) => u.email === 'arjun.mehta@sunrise.edu');
+      expect(beforeUser).toBeDefined();
+      const oldHash = beforeUser.passwordHash;
+      beforeUser.mustChangePassword = false;
+
+      const res = await svcWithMail.resetStaffPassword(
+        tenantId,
+        { userId: 'usr_admin', roleKey: 'SCHOOL_ADMIN' },
+        created.id,
+      );
+
+      expect(res.reset).toBe(true);
+      expect(res.emailSent).toBe(true);
+      expect(res.targetEmail).toBe('arjun.mehta@sunrise.edu');
+      expect(res.temporaryPassword).toHaveLength(12);
+
+      const updatedUser = mockUsers.find((u) => u.id === beforeUser.id);
+      expect(updatedUser.mustChangePassword).toBe(true);
+      expect(updatedUser.passwordHash).not.toBe(oldHash);
+      expect(mockPrisma.refreshToken.updateMany).toHaveBeenCalledWith({
+        where: { userId: beforeUser.id, isRevoked: false },
+        data: { isRevoked: true },
+      });
+      expect(mockMailService.sendMailDetailed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tenantId,
+          to: 'arjun.mehta@sunrise.edu',
+          subject: 'Your School ERP Temporary Password',
+          text: expect.stringContaining(res.temporaryPassword),
+        }),
+      );
+      expect(mockPrisma.auditLog.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({
+            action: 'STAFF_PASSWORD_RESET',
+            entityType: 'Staff',
+            entityId: created.id,
+          }),
+        }),
+      );
+    });
+
+    it('auto-provisions portal login if staff member has no linked user yet on resetStaffPassword', async () => {
+      const mockMailService = {
+        sendMailDetailed: vi.fn().mockResolvedValue({ sent: true }),
+      } as any;
+      const svcWithMail = new StaffService(mockPrisma as any, clock, idGen, mockMailService);
+
+      const created = await svcWithMail.createStaff(tenantId, {
+        employeeCode: 'EMP-101',
+        firstName: 'Kavita',
+        lastName: 'Nair',
+        gender: 'FEMALE',
+        dob: '1991-08-20',
+        email: 'kavita.nair@sunrise.edu',
+        phone: '9876500101',
+        designation: 'Math Teacher',
+        department: 'Mathematics',
+        joiningDate: '2026-12-01',
+        roleId: 'rol_teacher',
+        createLogin: false,
+        assignments: [],
+      });
+
+      expect(mockUsers.find((u) => u.email === 'kavita.nair@sunrise.edu')).toBeUndefined();
+
+      const res = await svcWithMail.resetStaffPassword(
+        tenantId,
+        { userId: 'usr_admin', roleKey: 'SCHOOL_ADMIN' },
+        created.id,
+      );
+
+      expect(res.reset).toBe(true);
+      expect(res.emailSent).toBe(true);
+      expect(res.temporaryPassword).toHaveLength(12);
+      const provisioned = mockUsers.find((u) => u.email === 'kavita.nair@sunrise.edu');
+      expect(provisioned).toBeDefined();
+      expect(provisioned.mustChangePassword).toBe(true);
+    });
+
+    it('rejects staff password reset with FORBIDDEN when caller is not a School Admin', async () => {
+      await expect(
+        staffService.resetStaffPassword(
+          tenantId,
+          { userId: 'usr_teacher', roleKey: 'TEACHER' },
+          'stf_any',
+        ),
+      ).rejects.toThrow(DomainError);
+
+      try {
+        await staffService.resetStaffPassword(
+          tenantId,
+          { userId: 'usr_teacher', roleKey: 'TEACHER' },
+          'stf_any',
+        );
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(DomainError);
+        expect(err.code).toBe('FORBIDDEN');
+      }
     });
   });
 });

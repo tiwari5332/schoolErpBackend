@@ -5,6 +5,7 @@ import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
+import { assertLinkedStudentAccess, assertTenantId } from '../../common/tenant-guard.util';
 import {
   FeeCategoryCreateDto,
   FeeCategoryUpdateDto,
@@ -44,6 +45,14 @@ export class FeesService {
     @Optional() private readonly mailService?: MailService,
   ) {}
 
+  async assertStudentAccess(
+    tenantId: string,
+    actor: { userId?: string; roleKey?: string } | undefined,
+    studentId: string,
+  ) {
+    return assertLinkedStudentAccess(this.prisma, tenantId, actor, studentId);
+  }
+
   private getTodayString(): string {
     return this.clock.now().toISOString().split('T')[0];
   }
@@ -67,11 +76,29 @@ export class FeesService {
       .filter((h) => (h.calculationType || 'FIXED') === 'FIXED')
       .reduce((sum, h) => sum + Number(h.amount || 0), 0);
 
+    const hasFallbackMissingName = rawHeads.some((h) => !(h.categoryName && String(h.categoryName).trim()));
+    const catNameMap = new Map<string, string>();
+    let preloadedCategories = false;
+    if (hasFallbackMissingName && typeof this.prisma.saasFeeCategory?.findMany === 'function') {
+      const cats = await this.prisma.saasFeeCategory.findMany({ where: { tenantId } });
+      for (const c of cats || []) {
+        catNameMap.set(c.id, c.name);
+      }
+      preloadedCategories = true;
+    }
+
     const resolvedHeads: any[] = [];
     let totalAmount = 0;
 
     for (const h of rawHeads) {
-      const name = await this.resolveCategoryName(tenantId, h.categoryId, h.categoryName);
+      let name = h.categoryName && String(h.categoryName).trim() ? String(h.categoryName).trim() : '';
+      if (!name) {
+        if (preloadedCategories) {
+          name = catNameMap.get(h.categoryId) || DEFAULT_FEE_CATEGORIES.find((c) => c.id === h.categoryId)?.name || 'Fee Head';
+        } else {
+          name = await this.resolveCategoryName(tenantId, h.categoryId, h.categoryName);
+        }
+      }
       const calcType = h.calculationType || (h.isOptional ? 'OPTIONAL' : 'FIXED');
       let computedAmount = Number(h.amount || 0);
       if (calcType === 'PERCENT_OF_BASE' && h.percentage !== undefined) {
@@ -115,17 +142,18 @@ export class FeesService {
 
     if (explicitLineId) {
       const line = await this.prisma.saasStudentFeeLine.findFirst({
-        where: { id: explicitLineId, tenantId },
+        where: { id: explicitLineId, tenantId, studentId },
       });
-      if (line) {
-        const applied = Math.min(concessionTotal, Number(line.balance || 0));
-        const concession = Number(line.concession || 0) + applied;
-        const balance = Math.max(0, Number(line.balance || 0) - applied);
-        await this.prisma.saasStudentFeeLine.update({
-          where: { id: line.id },
-          data: { concession, balance, status: balance === 0 ? 'PAID' : line.status },
-        });
+      if (!line) {
+        throw new DomainError('NOT_FOUND', 'Fee line not found for this student');
       }
+      const applied = Math.min(concessionTotal, Number(line.balance || 0));
+      const concession = Number(line.concession || 0) + applied;
+      const balance = Math.max(0, Number(line.balance || 0) - applied);
+      await this.prisma.saasStudentFeeLine.update({
+        where: { id: line.id },
+        data: { concession, balance, status: balance === 0 ? 'PAID' : line.status },
+      });
       return;
     }
 
@@ -408,36 +436,50 @@ export class FeesService {
 
       const currentPeriod = this.getCurrentMonthString();
       const dueDate = this.computePeriodDueDate(currentPeriod, feeDueDay);
+      const validHeads = headsWithNames.filter((h) => h.amount > 0);
+      const feeLinesToCreate: any[] = [];
 
       for (const s of students) {
-        for (const h of headsWithNames) {
-          if (h.amount <= 0) continue;
-          const lineId = await this.idGen.nextId('FLN', tenantId);
-          await this.prisma.saasStudentFeeLine.create({
-            data: {
-              id: lineId,
-              tenantId,
-              studentId: s.id,
-              structureId,
-              categoryName: h.categoryName,
-              period: currentPeriod,
-              dueDate,
-              amount: h.amount,
-              concession: 0,
-              lateFee: 0,
-              paid: 0,
-              balance: h.amount,
-              status: 'PENDING',
-            },
+        for (const h of validHeads) {
+          feeLinesToCreate.push({
+            id: await this.idGen.nextId('FLN', tenantId),
+            tenantId,
+            studentId: s.id,
+            structureId,
+            categoryName: h.categoryName,
+            period: currentPeriod,
+            dueDate,
+            amount: h.amount,
+            concession: 0,
+            lateFee: 0,
+            paid: 0,
+            balance: h.amount,
+            status: 'PENDING',
           });
         }
+      }
 
-        await this.prisma.saasStudent.update({
-          where: { id: s.id },
-          data: {
-            feeDue: Number(s.feeDue) + totalAmount,
-          },
-        });
+      if (feeLinesToCreate.length > 0) {
+        if (typeof (this.prisma.saasStudentFeeLine as any).createMany === 'function') {
+          await (this.prisma.saasStudentFeeLine as any).createMany({ data: feeLinesToCreate });
+        } else {
+          await Promise.all(
+            feeLinesToCreate.map((data) => this.prisma.saasStudentFeeLine.create({ data })),
+          );
+        }
+      }
+
+      if (students.length > 0) {
+        await Promise.all(
+          students.map((s) =>
+            this.prisma.saasStudent.update({
+              where: { id: s.id },
+              data: {
+                feeDue: Number(s.feeDue) + totalAmount,
+              },
+            }),
+          ),
+        );
       }
     }
 
@@ -693,7 +735,7 @@ export class FeesService {
     const { feeDueDay } = await this.getSchoolFeeDueSetting(tenantId);
     const resolvedDueDate = this.computePeriodDueDate(dto.period, feeDueDay);
 
-    const createdLines: any[] = [];
+    const linesPayload: any[] = [];
     for (let i = 0; i < activeHeads.length; i++) {
       const h = activeHeads[i];
       const headAmt = Number(h.amount || 0);
@@ -708,25 +750,26 @@ export class FeesService {
 
       const balance = Math.max(0, headAmt - headDiscount);
       const lineId = await this.idGen.nextId('FLN', tenantId);
-      const created = await this.prisma.saasStudentFeeLine.create({
-        data: {
-          id: lineId,
-          tenantId,
-          studentId,
-          structureId: plan.templateId || null,
-          categoryName: h.categoryName || 'Tuition Fee',
-          period: dto.period,
-          dueDate: resolvedDueDate,
-          amount: headAmt,
-          concession: headDiscount,
-          lateFee: 0,
-          paid: 0,
-          balance,
-          status: balance === 0 ? 'PAID' : 'PENDING',
-        },
+      linesPayload.push({
+        id: lineId,
+        tenantId,
+        studentId,
+        structureId: plan.templateId || null,
+        categoryName: h.categoryName || 'Tuition Fee',
+        period: dto.period,
+        dueDate: resolvedDueDate,
+        amount: headAmt,
+        concession: headDiscount,
+        lateFee: 0,
+        paid: 0,
+        balance,
+        status: balance === 0 ? 'PAID' : 'PENDING',
       });
-      createdLines.push(created);
     }
+
+    const createdLines = await Promise.all(
+      linesPayload.map((data) => this.prisma.saasStudentFeeLine.create({ data })),
+    );
 
     if (discountAmount > 0 && this.prisma.saasFeeConcession?.create) {
       const fconId = await this.idGen.nextId('FCON', tenantId);
@@ -969,30 +1012,34 @@ export class FeesService {
 
     if (payAmount > 0 && dto.lineAllocations && dto.lineAllocations.length > 0) {
       for (const alloc of dto.lineAllocations) {
-        const line = await this.prisma.saasStudentFeeLine.findFirst({
-          where: { id: alloc.lineId, tenantId },
-        });
-        if (line) {
-          const newPaid = line.paid + alloc.amount;
-          const newBalance = Math.max(0, line.balance - alloc.amount);
-          const newStatus = newBalance === 0 ? 'PAID' : 'PARTIAL';
-
-          await this.prisma.saasStudentFeeLine.update({
-            where: { id: line.id },
-            data: {
-              paid: newPaid,
-              balance: newBalance,
-              status: newStatus,
-            },
-          });
-
-          paidLines.push({
-            lineId: line.id,
-            categoryName: line.categoryName,
-            period: line.period,
-            amount: alloc.amount,
-          });
+        if (alloc.amount <= 0) {
+          throw new DomainError('VALIDATION_ERROR', 'Allocation amount must be positive');
         }
+        const line = await this.prisma.saasStudentFeeLine.findFirst({
+          where: { id: alloc.lineId, tenantId, studentId: dto.studentId },
+        });
+        if (!line) {
+          throw new DomainError('NOT_FOUND', `Fee line ${alloc.lineId} not found for this student`);
+        }
+        const newPaid = line.paid + alloc.amount;
+        const newBalance = Math.max(0, line.balance - alloc.amount);
+        const newStatus = newBalance === 0 ? 'PAID' : 'PARTIAL';
+
+        await this.prisma.saasStudentFeeLine.update({
+          where: { id: line.id },
+          data: {
+            paid: newPaid,
+            balance: newBalance,
+            status: newStatus,
+          },
+        });
+
+        paidLines.push({
+          lineId: line.id,
+          categoryName: line.categoryName,
+          period: line.period,
+          amount: alloc.amount,
+        });
       }
     } else if (payAmount > 0) {
       // Waterfall allocation to oldest unpaid lines
@@ -1167,12 +1214,20 @@ export class FeesService {
     };
   }
 
-  async getReceipt(tenantId: string, paymentId: string) {
+  async getReceipt(
+    tenantId: string,
+    paymentId: string,
+    actor?: { userId?: string; roleKey?: string },
+  ) {
+    assertTenantId(tenantId);
     const payment = await this.prisma.saasFeePayment.findFirst({
       where: { id: paymentId, tenantId },
     });
     if (!payment) {
       throw new DomainError('NOT_FOUND', 'Payment not found');
+    }
+    if (actor) {
+      await this.assertStudentAccess(tenantId, actor, payment.studentId);
     }
 
     return {
@@ -1192,11 +1247,15 @@ export class FeesService {
   }
 
   async refundPayment(tenantId: string, paymentId: string, dto: FeePaymentRefundDto) {
+    assertTenantId(tenantId);
     const payment = await this.prisma.saasFeePayment.findFirst({
       where: { id: paymentId, tenantId },
     });
     if (!payment) {
       throw new DomainError('NOT_FOUND', 'Payment not found');
+    }
+    if (payment.status === 'REFUNDED') {
+      throw new DomainError('CONFLICT', 'Payment has already been refunded');
     }
 
     const updated = await this.prisma.saasFeePayment.update({
@@ -1418,24 +1477,64 @@ export class FeesService {
     const today = this.getTodayString();
     const currentMonth = this.getCurrentMonthString();
 
-    const allPayments = await this.prisma.saasFeePayment.findMany({
-      where: { tenantId, status: 'SUCCESS' },
-    });
+    let collectedToday = 0;
+    let collectedThisMonth = 0;
+    let totalPending = 0;
+    let defaultersCount = 0;
 
-    const collectedToday = allPayments
-      .filter((p) => p.paidAt.toISOString().startsWith(today))
-      .reduce((sum, p) => sum + p.amount, 0);
+    if (
+      typeof (this.prisma.saasFeePayment as any)?.aggregate === 'function' &&
+      typeof (this.prisma.saasStudent as any)?.aggregate === 'function'
+    ) {
+      const todayStart = new Date(`${today}T00:00:00.000Z`);
+      const todayEnd = new Date(`${today}T23:59:59.999Z`);
+      const year = Number(currentMonth.slice(0, 4));
+      const monthIdx = Number(currentMonth.slice(5, 7));
+      const monthStart = new Date(Date.UTC(year, monthIdx - 1, 1, 0, 0, 0, 0));
+      const monthEnd = new Date(Date.UTC(year, monthIdx, 0, 23, 59, 59, 999));
 
-    const collectedThisMonth = allPayments
-      .filter((p) => p.paidAt.toISOString().startsWith(currentMonth))
-      .reduce((sum, p) => sum + p.amount, 0);
+      const [todayAgg, monthAgg, defaultersAgg] = await Promise.all([
+        (this.prisma.saasFeePayment as any).aggregate({
+          where: { tenantId, status: 'SUCCESS', paidAt: { gte: todayStart, lte: todayEnd } },
+          _sum: { amount: true },
+        }),
+        (this.prisma.saasFeePayment as any).aggregate({
+          where: { tenantId, status: 'SUCCESS', paidAt: { gte: monthStart, lte: monthEnd } },
+          _sum: { amount: true },
+        }),
+        (this.prisma.saasStudent as any).aggregate({
+          where: { tenantId, feeDue: { gt: 0 } },
+          _sum: { feeDue: true },
+          _count: { id: true },
+        }),
+      ]);
 
-    const defaulters = await this.prisma.saasStudent.findMany({
-      where: { tenantId, feeDue: { gt: 0 } },
-    });
+      collectedToday = Number(todayAgg?._sum?.amount || 0);
+      collectedThisMonth = Number(monthAgg?._sum?.amount || 0);
+      totalPending = Number(defaultersAgg?._sum?.feeDue || 0);
+      defaultersCount = Number(defaultersAgg?._count?.id || 0);
+    } else {
+      const [allPayments, defaulters] = await Promise.all([
+        this.prisma.saasFeePayment.findMany({
+          where: { tenantId, status: 'SUCCESS' },
+        }),
+        this.prisma.saasStudent.findMany({
+          where: { tenantId, feeDue: { gt: 0 } },
+        }),
+      ]);
 
-    const totalPending = defaulters.reduce((sum, d) => sum + Number(d.feeDue), 0);
-    const defaultersCount = defaulters.length;
+      collectedToday = allPayments
+        .filter((p) => p.paidAt.toISOString().startsWith(today))
+        .reduce((sum, p) => sum + p.amount, 0);
+
+      collectedThisMonth = allPayments
+        .filter((p) => p.paidAt.toISOString().startsWith(currentMonth))
+        .reduce((sum, p) => sum + p.amount, 0);
+
+      totalPending = defaulters.reduce((sum, d) => sum + Number(d.feeDue), 0);
+      defaultersCount = defaulters.length;
+    }
+
     const totalBilled = collectedThisMonth + totalPending;
     const collectionRate = totalBilled > 0 ? Number(((collectedThisMonth / totalBilled) * 100).toFixed(1)) : 0;
 
@@ -1452,7 +1551,14 @@ export class FeesService {
   // ONLINE PAYMENTS
   // ----------------------------------------------------
 
-  async initiateOnlinePayment(_tenantId: string, dto: FeeOnlineInitiateDto) {
+  async initiateOnlinePayment(tenantId: string, dto: FeeOnlineInitiateDto) {
+    assertTenantId(tenantId);
+    const student = await this.prisma.saasStudent.findFirst({
+      where: { id: dto.studentId, tenantId },
+    });
+    if (!student) {
+      throw new DomainError('NOT_FOUND', 'Student not found');
+    }
     const orderId = this.idGen.generate('ORD');
     return {
       orderId,

@@ -20,10 +20,8 @@ export class TenantTx {
 
     return prisma.$transaction(async (tx) => {
       if (tenantId && !isPlatform) {
-        // Enforce PostgreSQL RLS locally for this transaction
-        await (tx as any).$executeRawUnsafe(
-          `SET LOCAL app.tenant_id = '${tenantId.replace(/'/g, "''")}';`,
-        );
+        // Enforce PostgreSQL RLS locally for this transaction using parameterized set_config
+        await (tx as any).$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
       }
       return fn(tx as PrismaTransactionClient);
     });

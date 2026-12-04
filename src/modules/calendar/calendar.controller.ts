@@ -13,6 +13,7 @@ import {
 import { CalendarService } from './calendar.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { RequirePermission } from '../../common/decorators/permissions.decorator';
 import {
   CalendarEventsQuerySchema,
   CalendarUpcomingQuerySchema,
@@ -51,6 +52,7 @@ export class CalendarController {
     return this.calendarService.getEvents(user.tenantId, queryDto);
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/events')
   async getEventsAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -70,6 +72,7 @@ export class CalendarController {
     return this.calendarService.getUpcoming(user.tenantId, queryDto);
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/events/upcoming')
   async getEventsUpcomingAlias(
     @CurrentUser() user: CurrentUserPayload,

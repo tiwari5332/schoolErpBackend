@@ -61,6 +61,11 @@ export type StaffAttendanceMarkDto = z.infer<typeof StaffAttendanceMarkSchema>;
 
 export const StaffAttendanceCheckInSchema = z.object({
   action: z.enum(['CHECK_IN', 'CHECK_OUT']),
+  lat: z.number().optional(),
+  lng: z.number().optional(),
+  distanceMeters: z.number().optional(),
+  inCampus: z.boolean().optional(),
+  mode: z.string().optional(),
 });
 
 export type StaffAttendanceCheckInDto = z.infer<typeof StaffAttendanceCheckInSchema>;

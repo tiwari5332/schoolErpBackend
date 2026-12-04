@@ -7,6 +7,7 @@ import { TokenService } from '../auth/token.service';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
+import { assertTenantId } from '../../common/tenant-guard.util';
 import {
   UsersQueryDto,
   UserInviteDto,
@@ -81,6 +82,7 @@ export class UsersService {
   }
 
   async inviteUser(tenantId: string, dto: UserInviteDto) {
+    assertTenantId(tenantId);
     const existing = await this.prisma.user.findFirst({
       where: { email: dto.email, tenantId },
     });
@@ -120,6 +122,13 @@ export class UsersService {
     });
 
     const user = await this.prisma.$transaction(async (tx) => {
+      const unlinkedStaff = tx.saasStaff?.findFirst
+        ? await tx.saasStaff.findFirst({
+            where: { tenantId, email: dto.email, userId: null },
+            select: { id: true },
+          })
+        : null;
+
       const createdUser = await tx.user.create({
         data: {
           id: userId,
@@ -133,9 +142,17 @@ export class UsersService {
           roleName: role.name,
           status: 'INVITED',
           mustChangePassword: true,
+          ...(unlinkedStaff ? { linkedStaffId: unlinkedStaff.id } : {}),
         },
         include: { role: true },
       });
+
+      if (unlinkedStaff && tx.saasStaff?.update) {
+        await tx.saasStaff.update({
+          where: { id: unlinkedStaff.id },
+          data: { userId },
+        });
+      }
 
       await tx.userInvite.create({
         data: {
@@ -232,6 +249,10 @@ export class UsersService {
       include: { role: true },
     });
 
+    if (dto.status !== 'ACTIVE') {
+      await this.tokenService.revokeRefreshToken(undefined, userId);
+    }
+
     return this.formatUser(updated);
   }
 
@@ -285,13 +306,42 @@ export class UsersService {
 
     const passwordHash = await argon2.hash(dto.password, { type: argon2.argon2id });
 
+    let resolvedLinkedStaffId: string | null = (user as any).linkedStaffId || null;
     await this.prisma.$transaction(async (tx) => {
+      if (!resolvedLinkedStaffId && user.tenantId && tx.saasStaff?.findFirst) {
+        const staff = await tx.saasStaff.findFirst({
+          where: {
+            tenantId: user.tenantId,
+            OR: [
+              { userId: user.id },
+              ...(user.email ? [{ email: user.email }] : []),
+            ],
+          },
+          select: { id: true, status: true, userId: true },
+        });
+        if (staff) {
+          if (staff.status === 'RESIGNED' || staff.status === 'TERMINATED') {
+            throw new DomainError('UNAUTHENTICATED', 'Staff employment is no longer active');
+          }
+          resolvedLinkedStaffId = staff.id;
+          if (!staff.userId && tx.saasStaff?.update) {
+            await tx.saasStaff.update({
+              where: { id: staff.id },
+              data: { userId: user.id },
+            });
+          }
+        }
+      }
+
       await tx.user.update({
         where: { id: user.id },
         data: {
           passwordHash,
           status: 'ACTIVE',
           mustChangePassword: false,
+          ...(resolvedLinkedStaffId && !(user as any).linkedStaffId
+            ? { linkedStaffId: resolvedLinkedStaffId }
+            : {}),
         },
       });
 
@@ -301,14 +351,18 @@ export class UsersService {
       });
     });
 
-    const permissions = Array.isArray(user.role.permissions)
+    const permissions = Array.isArray(user.role?.permissions)
       ? (user.role.permissions as string[])
       : [];
 
     const tokens = await this.tokenService.createTokenPair({
       id: user.id,
       tenantId: user.tenantId,
-      roleKey: user.roleKey,
+      schoolId: user.tenantId,
+      roleId: user.roleId,
+      roleKey: (user.role as any)?.key || user.roleKey,
+      roleName: user.roleName || (user.role as any)?.name || 'User',
+      linkedStaffId: resolvedLinkedStaffId,
       permissions,
     });
 

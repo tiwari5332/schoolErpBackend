@@ -16,7 +16,11 @@ import { CONTRACT_ROUTES, EndpointId } from '../../contract/generated/routes';
 export interface JwtPayload {
   sub: string;
   tenantId?: string;
+  schoolId?: string;
+  roleId?: string;
   roleKey?: string;
+  roleName?: string;
+  linkedStaffId?: string | null;
   permissions?: string[];
   isPlatformOwner?: boolean;
 }
@@ -45,7 +49,7 @@ export class AuthGuard implements CanActivate {
     if (isPublic || isContractPublic) {
       if (token) {
         try {
-          const decoded = jwt.verify(token, env.JWT_SECRET) as JwtPayload;
+          const decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] }) as JwtPayload;
           this.setContext(request, decoded);
         } catch {
           // Public endpoint, ignore invalid token
@@ -59,7 +63,7 @@ export class AuthGuard implements CanActivate {
     }
 
     try {
-      const decoded = jwt.verify(token, env.JWT_SECRET) as JwtPayload;
+      const decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] }) as JwtPayload;
       this.setContext(request, decoded);
       return true;
     } catch (err: any) {
@@ -72,10 +76,15 @@ export class AuthGuard implements CanActivate {
 
   private setContext(request: FastifyRequest, decoded: JwtPayload) {
     const sessionId = (request.headers['x-session-id'] as string) || undefined;
+    const tenantId = decoded.tenantId || decoded.schoolId || '';
     const contextData = {
-      tenantId: decoded.tenantId || '',
+      tenantId,
+      schoolId: decoded.schoolId || tenantId,
       userId: decoded.sub,
+      roleId: decoded.roleId,
       roleKey: decoded.roleKey,
+      roleName: decoded.roleName,
+      linkedStaffId: decoded.linkedStaffId || null,
       permissions: decoded.permissions || [],
       isPlatformOwner: decoded.isPlatformOwner || decoded.roleKey === 'PLATFORM_OWNER',
       sessionId,
@@ -83,8 +92,8 @@ export class AuthGuard implements CanActivate {
 
     (request as any).user = contextData;
 
-    // Run tenant context in AsyncLocalStorage
-    TenantContext.run(contextData, () => {});
+    // Propagate tenant context for the current async execution flow
+    TenantContext.enter(contextData);
   }
 }
 

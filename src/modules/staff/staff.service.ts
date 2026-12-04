@@ -4,10 +4,12 @@ import crypto from 'crypto';
 import cron, { ScheduledTask } from 'node-cron';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { MailService } from '../../infra/mail/mail.service';
+import { env } from '../../config/env.config';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
+import { assertTenantId } from '../../common/tenant-guard.util';
 import {
   StaffQueryDto,
   StaffCreateDto,
@@ -178,6 +180,8 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   private tablesEnsured = false;
   private payrollCronTask: ScheduledTask | null = null;
   private startupTimer: NodeJS.Timeout | null = null;
+  private readonly pinRateStore = new Map<string, { count: number; lockedUntil?: number; expiresAt: number }>();
+  private readonly extFallback = new Map<string, Record<string, any>>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -307,6 +311,321 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
+  private hashPayrollPin(tenantId: string, staffId: string, pin: string): string {
+    return crypto
+      .createHmac('sha256', env.JWT_SECRET)
+      .update(`${tenantId}:${staffId}:${pin}`)
+      .digest('hex');
+  }
+
+  private applyPayrollPinPatch(
+    tenantId: string,
+    staffId: string,
+    patch: Record<string, any>,
+    rawPin?: string | null,
+  ): void {
+    if (rawPin === undefined) return;
+    const trimmed = String(rawPin ?? '').trim();
+    if (!trimmed) {
+      patch.payrollPin = null;
+      patch.payrollPinHash = null;
+      return;
+    }
+    if (!/^\d{4}$/.test(trimmed)) {
+      throw new DomainError('VALIDATION_ERROR', 'payrollPin must be a 4-digit PIN');
+    }
+    patch.payrollPinHash = this.hashPayrollPin(tenantId, staffId, trimmed);
+    patch.payrollPin = null;
+  }
+
+  private inferRoleMeta(roleId?: string | null, roleKey?: string | null, roleName?: string | null) {
+    const cleanKey = String(roleKey || '').trim().toUpperCase();
+    const cleanId = String(roleId || '').trim();
+    const derivedKey =
+      cleanKey ||
+      (cleanId ? cleanId.replace(/^rol_/i, '').replace(/[\s-]+/g, '_').toUpperCase() : 'TEACHER') ||
+      'TEACHER';
+    const defaultName =
+      derivedKey === 'TEACHER'
+        ? 'Teacher'
+        : derivedKey
+            .split('_')
+            .filter(Boolean)
+            .map((part) => part.charAt(0) + part.slice(1).toLowerCase())
+            .join(' ');
+    return {
+      id: cleanId || `rol_${derivedKey.toLowerCase()}`,
+      key: derivedKey,
+      name: String(roleName || '').trim() || defaultName,
+    };
+  }
+
+  private async resolveTenantRole(
+    tenantId: string,
+    dtoRoleId?: string | null,
+    dtoRoleKey?: string | null,
+    dtoRoleName?: string | null,
+  ): Promise<{ id: string; key: string; name: string }> {
+    const reqId = String(dtoRoleId || '').trim();
+    const reqKey = String(dtoRoleKey || '').trim().toUpperCase();
+    const reqName = String(dtoRoleName || '').trim();
+
+    if (this.prisma.tenantRole?.findMany) {
+      const roles: any[] = await this.prisma.tenantRole.findMany({
+        where: { OR: [{ tenantId }, { tenantId: null }] },
+        select: { id: true, tenantId: true, key: true, name: true },
+      });
+      const prioritized = [...roles].sort(
+        (a, b) => (a.tenantId === tenantId ? 0 : 1) - (b.tenantId === tenantId ? 0 : 1),
+      );
+      const normalizedFromId = reqId ? reqId.replace(/^rol_/i, '').toUpperCase() : '';
+      const matched =
+        (reqId ? prioritized.find((r) => r.id === reqId) : undefined) ||
+        (reqKey ? prioritized.find((r) => String(r.key || '').toUpperCase() === reqKey) : undefined) ||
+        (reqId
+          ? prioritized.find(
+              (r) =>
+                String(r.key || '').toUpperCase() === reqId.toUpperCase() ||
+                String(r.key || '').toUpperCase() === normalizedFromId,
+            )
+          : undefined) ||
+        (reqName
+          ? prioritized.find((r) => String(r.name || '').trim().toLowerCase() === reqName.toLowerCase())
+          : undefined) ||
+        (!reqId && !reqKey && !reqName
+          ? prioritized.find((r) => String(r.key || '').toUpperCase() === 'TEACHER')
+          : undefined);
+
+      if (!matched) {
+        if (reqId.toLowerCase() === 'rol_teacher') {
+          const teacherFallback = prioritized.find((r) => String(r.key || '').toUpperCase() === 'TEACHER');
+          if (teacherFallback) {
+            return {
+              id: teacherFallback.id,
+              key: teacherFallback.key || 'TEACHER',
+              name: teacherFallback.name || 'Teacher',
+            };
+          }
+        }
+        throw new DomainError('VALIDATION_ERROR', `Invalid roleId '${reqId || reqKey || reqName}'`);
+      }
+
+      const inferred = this.inferRoleMeta(matched.id, matched.key || reqKey, matched.name || reqName);
+      return {
+        id: matched.id,
+        key: inferred.key,
+        name: inferred.name,
+      };
+    }
+
+    if (this.prisma.tenantRole?.findFirst) {
+      const matchedRole: any = reqId
+        ? await this.prisma.tenantRole.findFirst({
+            where: { id: reqId, OR: [{ tenantId }, { tenantId: null }] },
+            select: { id: true, key: true, name: true },
+          })
+        : null;
+      if (matchedRole) {
+        const inferred = this.inferRoleMeta(matchedRole.id, matchedRole.key || reqKey, matchedRole.name || reqName);
+        return { id: matchedRole.id, key: inferred.key, name: inferred.name };
+      }
+
+      const keyToFind = reqKey || (reqId ? reqId.replace(/^rol_/i, '').toUpperCase() : 'TEACHER');
+      const fallbackRole: any = await this.prisma.tenantRole.findFirst({
+        where: { key: keyToFind, OR: [{ tenantId }, { tenantId: null }] },
+        select: { id: true, key: true, name: true },
+      });
+      if (!fallbackRole) {
+        throw new DomainError('VALIDATION_ERROR', `Invalid roleId '${reqId || reqKey}'`);
+      }
+      const inferred = this.inferRoleMeta(fallbackRole.id, fallbackRole.key || keyToFind, fallbackRole.name || reqName);
+      return { id: fallbackRole.id, key: inferred.key, name: inferred.name };
+    }
+
+    return this.inferRoleMeta(reqId, reqKey, reqName);
+  }
+
+  private async resolveAndEnrichAssignments(tenantId: string, assignments: any[]) {
+    if (!Array.isArray(assignments) || assignments.length === 0) {
+      return [];
+    }
+
+    const classIds = Array.from(new Set(assignments.map((a) => String(a?.classId || '').trim()).filter(Boolean)));
+    const sectionIds = Array.from(new Set(assignments.map((a) => String(a?.sectionId || '').trim()).filter(Boolean)));
+    const subjectIds = Array.from(new Set(assignments.map((a) => String(a?.subjectId || '').trim()).filter(Boolean)));
+
+    const [classes, sections, subjects] = await Promise.all([
+      classIds.length === 0
+        ? Promise.resolve([])
+        : this.prisma.schoolClass?.findMany
+          ? this.prisma.schoolClass.findMany({
+              where: { tenantId, id: { in: classIds } },
+              select: { id: true, name: true },
+            })
+          : this.prisma.schoolClass?.findFirst
+            ? Promise.all(
+                classIds.map((id) => this.prisma.schoolClass.findFirst({ where: { tenantId, id } })),
+              ).then((rows) => rows.filter(Boolean))
+            : Promise.resolve([]),
+      sectionIds.length === 0
+        ? Promise.resolve([])
+        : this.prisma.classSection?.findMany
+          ? this.prisma.classSection.findMany({
+              where: { tenantId, id: { in: sectionIds } },
+              select: { id: true, classId: true, name: true },
+            })
+          : this.prisma.classSection?.findFirst
+            ? Promise.all(
+                sectionIds.map((id) => this.prisma.classSection.findFirst({ where: { tenantId, id } })),
+              ).then((rows) => rows.filter(Boolean))
+            : Promise.resolve([]),
+      subjectIds.length === 0
+        ? Promise.resolve([])
+        : this.prisma.schoolSubject?.findMany
+          ? this.prisma.schoolSubject.findMany({
+              where: { tenantId, id: { in: subjectIds } },
+              select: { id: true, name: true },
+            })
+          : this.prisma.schoolSubject?.findFirst
+            ? Promise.all(
+                subjectIds.map((id) => this.prisma.schoolSubject.findFirst({ where: { tenantId, id } })),
+              ).then((rows) => rows.filter(Boolean))
+            : Promise.resolve([]),
+    ]);
+
+    const classMap = new Map<string, any>((classes as any[]).map((c) => [c.id, c]));
+    const sectionMap = new Map<string, any>((sections as any[]).map((s) => [s.id, s]));
+    const subjectMap = new Map<string, any>((subjects as any[]).map((sub) => [sub.id, sub]));
+
+    const hasClassLookup = Boolean(this.prisma.schoolClass?.findMany || this.prisma.schoolClass?.findFirst);
+    const hasSectionLookup = Boolean(this.prisma.classSection?.findMany || this.prisma.classSection?.findFirst);
+    const hasSubjectLookup = Boolean(this.prisma.schoolSubject?.findMany || this.prisma.schoolSubject?.findFirst);
+
+    return assignments.map((a) => {
+      const cls = classMap.get(a.classId);
+      if (hasClassLookup && !cls) {
+        throw new DomainError('NOT_FOUND', `Assigned class '${a.classId}' not found in this school`);
+      }
+      const sec = sectionMap.get(a.sectionId);
+      if (hasSectionLookup && (!sec || sec.classId !== a.classId)) {
+        throw new DomainError(
+          'VALIDATION_ERROR',
+          `Assigned section '${a.sectionId}' does not belong to class '${a.classId}' in this school`,
+        );
+      }
+      const subj = a.subjectId ? subjectMap.get(a.subjectId) : null;
+      if (a.subjectId && hasSubjectLookup && !subj) {
+        throw new DomainError('NOT_FOUND', `Assigned subject '${a.subjectId}' not found in this school`);
+      }
+      return {
+        classId: a.classId,
+        className: cls?.name || a.className || '',
+        sectionId: a.sectionId,
+        sectionName: sec?.name || a.sectionName || '',
+        subjectId: a.subjectId || '',
+        subjectName: subj?.name || a.subjectName || '',
+        isClassTeacher: Boolean(a.isClassTeacher),
+      };
+    });
+  }
+
+  private async syncAssignmentLinks(
+    tenantId: string,
+    staffId: string,
+    staffName: string,
+    nextAssignments: any[],
+    prevAssignments: any[] = [],
+    dbClient?: any,
+  ): Promise<void> {
+    const db = dbClient || this.prisma;
+    const nextClassTeacherSecIds = Array.from(
+      new Set(nextAssignments.filter((a) => a?.isClassTeacher && a?.sectionId).map((a) => String(a.sectionId))),
+    );
+    const prevClassTeacherSecIds = Array.from(
+      new Set(prevAssignments.filter((a) => a?.isClassTeacher && a?.sectionId).map((a) => String(a.sectionId))),
+    );
+    const removedClassTeacherSecIds = prevClassTeacherSecIds.filter((id) => !nextClassTeacherSecIds.includes(id));
+
+    if (removedClassTeacherSecIds.length > 0 && db.classSection?.updateMany) {
+      await db.classSection.updateMany({
+        where: { tenantId, id: { in: removedClassTeacherSecIds }, classTeacherId: staffId },
+        data: { classTeacherId: null, classTeacherName: null },
+      });
+    }
+    if (nextClassTeacherSecIds.length > 0 && db.classSection?.updateMany) {
+      await db.classSection.updateMany({
+        where: { tenantId, id: { in: nextClassTeacherSecIds } },
+        data: { classTeacherId: staffId, classTeacherName: staffName },
+      });
+    }
+
+    if (typeof db.$executeRawUnsafe === 'function') {
+      try {
+        await db.$executeRawUnsafe(`
+          CREATE TABLE IF NOT EXISTS saas_section_subject_mappings (
+            id VARCHAR(64) PRIMARY KEY,
+            tenant_id VARCHAR(64) NOT NULL,
+            section_id VARCHAR(64) NOT NULL,
+            subject_id VARCHAR(64) NOT NULL,
+            teacher_id VARCHAR(64),
+            updated_at TIMESTAMP DEFAULT NOW(),
+            UNIQUE(tenant_id, section_id, subject_id)
+          )
+        `);
+
+        const nextPairs = new Set(
+          nextAssignments
+            .filter((a) => a?.sectionId && a?.subjectId)
+            .map((a) => `${a.sectionId}::${a.subjectId}`),
+        );
+        for (const prev of prevAssignments) {
+          if (prev?.sectionId && prev?.subjectId && !nextPairs.has(`${prev.sectionId}::${prev.subjectId}`)) {
+            await db.$executeRawUnsafe(
+              `UPDATE saas_section_subject_mappings
+               SET teacher_id = NULL, updated_at = NOW()
+               WHERE tenant_id = $1 AND section_id = $2 AND subject_id = $3 AND teacher_id = $4`,
+              tenantId,
+              prev.sectionId,
+              prev.subjectId,
+              staffId,
+            );
+          }
+        }
+        for (const a of nextAssignments) {
+          if (a?.sectionId && a?.subjectId) {
+            const ssmId = await this.idGen.nextId('SSM', tenantId);
+            await db.$executeRawUnsafe(
+              `INSERT INTO saas_section_subject_mappings (id, tenant_id, section_id, subject_id, teacher_id, updated_at)
+               VALUES ($1, $2, $3, $4, $5, NOW())
+               ON CONFLICT (tenant_id, section_id, subject_id)
+               DO UPDATE SET teacher_id = EXCLUDED.teacher_id, updated_at = NOW()`,
+              ssmId,
+              tenantId,
+              a.sectionId,
+              a.subjectId,
+              staffId,
+            );
+          }
+        }
+      } catch {
+        // ignore if raw SQL is not supported on unit test mock
+      }
+    }
+  }
+
+  private async findUserByIdInTenant(tenantId: string, userId: string): Promise<any | null> {
+    if (!userId) return null;
+    if (this.prisma.user?.findUnique) {
+      const u = await this.prisma.user.findUnique({ where: { id: userId } });
+      if (u && (!u.tenantId || u.tenantId === tenantId)) return u;
+      return null;
+    }
+    if (this.prisma.user?.findFirst) {
+      return this.prisma.user.findFirst({ where: { id: userId, tenantId } });
+    }
+    return null;
+  }
+
   private pickExtendedProfile(source: Record<string, any>): Record<string, any> {
     const ext: Record<string, any> = {};
     for (const key of EXTENDED_PROFILE_KEYS) {
@@ -319,6 +638,12 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
 
   private async getExtendedProfilesMap(tenantId: string): Promise<Map<string, Record<string, any>>> {
     const map = new Map<string, Record<string, any>>();
+    const prefix = `${tenantId}:`;
+    for (const [k, v] of this.extFallback.entries()) {
+      if (k.startsWith(prefix)) {
+        map.set(k.slice(prefix.length), v);
+      }
+    }
     if (!(await this.ensureHrTables())) return map;
     try {
       const rows = await this.prisma.$queryRawUnsafe<any[]>(
@@ -337,23 +662,28 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   private async getExtendedProfile(tenantId: string, staffId: string): Promise<Record<string, any>> {
-    if (!(await this.ensureHrTables())) return {};
+    const fallback = this.extFallback.get(`${tenantId}:${staffId}`) || {};
+    if (!(await this.ensureHrTables())) return fallback;
     try {
       const rows = await this.prisma.$queryRawUnsafe<any[]>(
         `SELECT data FROM saas_staff_extended_profiles WHERE staff_id = $1 AND tenant_id = $2`,
         staffId,
         tenantId,
       );
-      return rows?.[0]?.data && typeof rows[0].data === 'object' ? rows[0].data : {};
+      return rows?.[0]?.data && typeof rows[0].data === 'object' ? rows[0].data : fallback;
     } catch {
-      return {};
+      return fallback;
     }
   }
 
   private async upsertExtendedProfile(tenantId: string, staffId: string, patch: Record<string, any>): Promise<Record<string, any>> {
     const existing = await this.getExtendedProfile(tenantId, staffId);
     const merged = { ...existing, ...patch };
-    if (Object.keys(merged).length === 0 || !(await this.ensureHrTables())) {
+    if (Object.keys(merged).length === 0) {
+      return merged;
+    }
+    if (!(await this.ensureHrTables())) {
+      this.extFallback.set(`${tenantId}:${staffId}`, merged);
       return merged;
     }
     try {
@@ -366,7 +696,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
         JSON.stringify(merged),
       );
     } catch {
-      // ignore if mocked
+      this.extFallback.set(`${tenantId}:${staffId}`, merged);
     }
     return merged;
   }
@@ -501,6 +831,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getStaff(tenantId: string, query: StaffQueryDto) {
+    assertTenantId(tenantId);
     const { page, pageSize, q, department, status, roleId } = query;
     const skip = (page - 1) * pageSize;
 
@@ -535,6 +866,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async createStaff(tenantId: string, dto: StaffCreateDto) {
+    assertTenantId(tenantId);
     // Check plan staff limit first before consuming an ID sequence
     const sub = await this.prisma.subscription.findFirst({
       where: { tenantId },
@@ -550,38 +882,18 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    // Validate/resolve roleId against TenantRole when available so bad IDs never trigger a raw FK 500
-    let resolvedRoleId = dto.roleId;
-    if (this.prisma.tenantRole?.findFirst) {
-      const matchedRole = await this.prisma.tenantRole.findFirst({
-        where: {
-          id: resolvedRoleId,
-          OR: [{ tenantId }, { tenantId: null }],
-        },
-        select: { id: true },
-      });
-      if (!matchedRole) {
-        const fallbackRole = await this.prisma.tenantRole.findFirst({
-          where: {
-            key: 'TEACHER',
-            OR: [{ tenantId }, { tenantId: null }],
-          },
-          select: { id: true },
-        });
-        if (!fallbackRole) {
-          throw new DomainError('VALIDATION_ERROR', `Invalid roleId '${dto.roleId}'`);
-        }
-        resolvedRoleId = fallbackRole.id;
-      }
-    }
+    // Resolve role strictly against TenantRole (honoring dto.roleId / roleKey / roleName)
+    const resolvedRole = await this.resolveTenantRole(tenantId, dto.roleId, dto.roleKey, dto.roleName);
+    const resolvedRoleId = resolvedRole.id;
+
+    const tenant = await (this.prisma.tenant?.findFirst({
+      where: { id: tenantId },
+      select: { slug: true, name: true },
+    }) ?? Promise.resolve(null));
 
     const staffId = await this.idGen.nextId('STF', tenantId);
     let employeeCode = String(dto.employeeCode || '').trim();
     if (!employeeCode || employeeCode.toUpperCase() === 'AUTO') {
-      const tenant = await (this.prisma.tenant?.findFirst({
-        where: { id: tenantId },
-        select: { slug: true, name: true },
-      }) ?? Promise.resolve(null));
       const schoolCode = IdGenerator.schoolCodeFromSlug(tenant?.slug || tenant?.name || tenantId);
       const seqPart = staffId.includes('-') ? staffId.split('-').pop() : String(await this.prisma.saasStaff.count({ where: { tenantId } }) + 1).padStart(4, '0');
       employeeCode = `EMP-${schoolCode}-${seqPart}`;
@@ -594,64 +906,116 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       throw new DomainError('DUPLICATE_ENTRY', `Staff with employeeCode '${employeeCode}' already exists`);
     }
 
+    const enrichedAssignments = await this.resolveAndEnrichAssignments(tenantId, dto.assignments || []);
     const fullName = `${dto.firstName} ${dto.lastName}`.trim();
+    const shouldProvisionLogin = Boolean(
+      (dto.createLogin !== false && dto.email) || (dto.createLogin === true && dto.phone),
+    );
+    const loginEmail = dto.email || `${employeeCode.toLowerCase()}@staff.local`;
 
-    let userId: string | null = null;
-    if (dto.createLogin && dto.email) {
-      const existingUser = await this.prisma.user.findFirst({
-        where: { email: dto.email, tenantId },
+    let existingUser: any = null;
+    if (shouldProvisionLogin) {
+      existingUser = await this.prisma.user.findFirst({
+        where: { email: loginEmail, tenantId },
       });
-      if (!existingUser) {
-        userId = await this.idGen.nextId('USR', tenantId);
-        const passwordHash = await argon2.hash(crypto.randomBytes(16).toString('hex'), {
-          type: argon2.argon2id,
-        });
-
-        await this.prisma.user.create({
-          data: {
-            id: userId,
-            tenantId,
-            name: fullName,
-            email: dto.email,
-            phone: dto.phone,
-            passwordHash,
-            roleId: resolvedRoleId,
-            roleKey: 'TEACHER',
-            roleName: 'Teacher',
-            status: 'ACTIVE',
-            linkedStaffId: staffId,
-          },
-        });
-      } else {
-        userId = existingUser.id;
+      if (existingUser) {
+        const linkedStaff = existingUser.linkedStaffId
+          ? await this.prisma.saasStaff.findFirst({ where: { id: existingUser.linkedStaffId, tenantId } })
+          : await this.prisma.saasStaff.findFirst({ where: { tenantId, userId: existingUser.id } });
+        if (linkedStaff) {
+          throw new DomainError(
+            'DUPLICATE_ENTRY',
+            `User '${loginEmail}' is already linked to another staff member in this school`,
+          );
+        }
       }
     }
 
-    const staff = await this.prisma.saasStaff.create({
-      data: {
-        id: staffId,
-        tenantId,
-        employeeCode,
-        firstName: dto.firstName,
-        lastName: dto.lastName,
-        fullName,
-        gender: dto.gender,
-        dob: dto.dob,
-        email: dto.email || null,
-        phone: dto.phone,
-        designation: dto.designation,
-        department: dto.department,
-        joiningDate: dto.joiningDate,
-        qualification: dto.qualification || null,
-        salaryGrade: dto.salaryGrade || null,
-        roleId: resolvedRoleId,
-        status: 'ACTIVE',
-        assignments: dto.assignments || [],
-        userId,
-      },
+    let userId: string | null = existingUser ? existingUser.id : null;
+    let tempPassword: string | null = null;
+    let passwordHash: string | null = null;
+    if (shouldProvisionLogin && !existingUser) {
+      userId = await this.idGen.nextId('USR', tenantId);
+      tempPassword = crypto.randomBytes(6).toString('base64url').slice(0, 10);
+      passwordHash = await argon2.hash(tempPassword, {
+        type: argon2.argon2id,
+      });
+    } else if (shouldProvisionLogin && existingUser && !existingUser.passwordHash) {
+      tempPassword = crypto.randomBytes(6).toString('base64url').slice(0, 10);
+      passwordHash = await argon2.hash(tempPassword, {
+        type: argon2.argon2id,
+      });
+    }
+
+    const runTx = async <T>(fn: (tx: any) => Promise<T>): Promise<T> =>
+      typeof this.prisma.$transaction === 'function' ? this.prisma.$transaction(fn) : fn(this.prisma);
+
+    const staff = await runTx(async (tx) => {
+      if (shouldProvisionLogin) {
+        if (!existingUser && userId && passwordHash) {
+          await tx.user.create({
+            data: {
+              id: userId,
+              tenantId,
+              name: fullName,
+              email: loginEmail,
+              phone: dto.phone,
+              passwordHash,
+              roleId: resolvedRole.id,
+              roleKey: resolvedRole.key,
+              roleName: resolvedRole.name,
+              status: 'ACTIVE',
+              mustChangePassword: true,
+              linkedStaffId: staffId,
+            },
+          });
+        } else if (existingUser) {
+          await tx.user.update({
+            where: { id: existingUser.id },
+            data: {
+              name: fullName,
+              phone: dto.phone || existingUser.phone,
+              roleId: resolvedRole.id,
+              roleKey: resolvedRole.key,
+              roleName: resolvedRole.name,
+              linkedStaffId: staffId,
+              ...(passwordHash ? { passwordHash, mustChangePassword: true, status: 'ACTIVE' } : {}),
+            },
+          });
+        }
+      }
+
+      const createdStaff = await tx.saasStaff.create({
+        data: {
+          id: staffId,
+          tenantId,
+          employeeCode,
+          firstName: dto.firstName,
+          lastName: dto.lastName,
+          fullName,
+          gender: dto.gender,
+          dob: dto.dob,
+          email: dto.email || null,
+          phone: dto.phone,
+          designation: dto.designation,
+          department: dto.department,
+          joiningDate: dto.joiningDate,
+          qualification: dto.qualification || null,
+          salaryGrade: dto.salaryGrade || null,
+          photoUrl: dto.photoUrl || null,
+          roleId: resolvedRoleId,
+          status: 'ACTIVE',
+          assignments: enrichedAssignments,
+          userId,
+        },
+      });
+
+      await this.syncAssignmentLinks(tenantId, staffId, fullName, enrichedAssignments, [], tx);
+      return createdStaff;
     });
 
     const extPatch = this.pickExtendedProfile(dto as any);
+    this.applyPayrollPinPatch(tenantId, staffId, extPatch, (dto as any).payrollPin);
     if (extPatch.salaryConfig) {
       const computed = this.computeSalarySummary(extPatch.salaryConfig);
       extPatch.salaryConfig = computed.salaryConfig;
@@ -726,10 +1090,33 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     }
     const savedExt = Object.keys(extPatch).length > 0 ? await this.upsertExtendedProfile(tenantId, staffId, extPatch) : {};
 
+    if (this.mailService && dto.createLogin !== false && dto.email && tempPassword) {
+      const frontendUrl = process.env.FRONTEND_URL || process.env.APP_URL || 'http://localhost:5173';
+      const slugParam = tenant?.slug ? `slug=${encodeURIComponent(tenant.slug)}&` : '';
+      const loginUrl = `${frontendUrl}/login?${slugParam}email=${encodeURIComponent(dto.email)}`;
+
+      this.mailService
+        .sendPortalInvitationEmail({
+          toEmail: dto.email,
+          userName: fullName,
+          schoolName: tenant?.name || 'School Administration',
+          roleName: resolvedRole.name,
+          roleIdLabel: 'Employee ID',
+          userId: employeeCode,
+          tempPassword,
+          loginUrl,
+          tenantId,
+        })
+        .catch((err) => {
+          this.logger.error(`Failed to send staff invitation email to ${dto.email}: ${err.message}`);
+        });
+    }
+
     return this.formatStaff(staff, savedExt);
   }
 
   async getStaffById(tenantId: string, staffId: string) {
+    assertTenantId(tenantId);
     const staff = await this.prisma.saasStaff.findFirst({
       where: { id: staffId, tenantId },
     });
@@ -797,6 +1184,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async updateStaff(tenantId: string, staffId: string, dto: StaffUpdateDto) {
+    assertTenantId(tenantId);
     const existing = await this.prisma.saasStaff.findFirst({
       where: { id: staffId, tenantId },
     });
@@ -821,11 +1209,23 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     if (dto.qualification !== undefined) updateData.qualification = dto.qualification || null;
     if (dto.phone) updateData.phone = dto.phone;
     if (dto.salaryGrade !== undefined) updateData.salaryGrade = dto.salaryGrade;
-    if (dto.roleId) updateData.roleId = dto.roleId;
-    if (dto.assignments) updateData.assignments = dto.assignments;
+    if (dto.photoUrl !== undefined) updateData.photoUrl = dto.photoUrl || null;
+
+    let resolvedRole: { id: string; key: string; name: string } | null = null;
+    if (dto.roleId || dto.roleKey || dto.roleName) {
+      resolvedRole = await this.resolveTenantRole(tenantId, dto.roleId, dto.roleKey, dto.roleName);
+      updateData.roleId = resolvedRole.id;
+    }
+
+    let enrichedAssignments: any[] | undefined;
+    if (dto.assignments !== undefined) {
+      enrichedAssignments = await this.resolveAndEnrichAssignments(tenantId, dto.assignments);
+      updateData.assignments = enrichedAssignments;
+    }
 
     const existingExt = await this.getExtendedProfile(tenantId, staffId);
     const extPatch = this.pickExtendedProfile(dto as any);
+    this.applyPayrollPinPatch(tenantId, staffId, extPatch, (dto as any).payrollPin);
     if (extPatch.leaveTemplateId || extPatch.leaveTemplate) {
       const lTemplates = await this.getLeaveTemplates(tenantId);
       const matchedLeave = lTemplates.find(
@@ -861,9 +1261,46 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const updated = await this.prisma.saasStaff.update({
-      where: { id: staffId },
-      data: updateData,
+    const runTx = async <T>(fn: (tx: any) => Promise<T>): Promise<T> =>
+      typeof this.prisma.$transaction === 'function' ? this.prisma.$transaction(fn) : fn(this.prisma);
+
+    const updated = await runTx(async (tx) => {
+      const nextStaff = await tx.saasStaff.update({
+        where: { id: staffId },
+        data: updateData,
+      });
+
+      if (existing.userId) {
+        const userSync: any = {};
+        if (updateData.fullName) userSync.name = updateData.fullName;
+        if (dto.email) userSync.email = dto.email;
+        if (dto.phone) userSync.phone = dto.phone;
+        if (resolvedRole) {
+          userSync.roleId = resolvedRole.id;
+          userSync.roleKey = resolvedRole.key;
+          userSync.roleName = resolvedRole.name;
+        }
+        if (Object.keys(userSync).length > 0 && tx.user?.update) {
+          await tx.user.update({ where: { id: existing.userId }, data: userSync }).catch(() => {});
+        }
+      }
+
+      if (enrichedAssignments !== undefined || updateData.fullName) {
+        await this.syncAssignmentLinks(
+          tenantId,
+          staffId,
+          nextStaff.fullName,
+          enrichedAssignments !== undefined
+            ? enrichedAssignments
+            : Array.isArray(nextStaff.assignments)
+              ? nextStaff.assignments
+              : [],
+          Array.isArray(existing.assignments) ? existing.assignments : [],
+          tx,
+        );
+      }
+
+      return nextStaff;
     });
 
     const savedExt =
@@ -875,6 +1312,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async updateStatus(tenantId: string, staffId: string, dto: StaffStatusDto) {
+    assertTenantId(tenantId);
     const existing = await this.prisma.saasStaff.findFirst({
       where: { id: staffId, tenantId },
     });
@@ -887,10 +1325,24 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       data: { status: dto.status },
     });
 
+    if ((dto.status === 'RESIGNED' || dto.status === 'TERMINATED') && existing.userId) {
+      await this.prisma.user
+        .update({ where: { id: existing.userId }, data: { status: 'INACTIVE' } })
+        .catch(() => {});
+      await this.prisma.refreshToken
+        ?.updateMany({ where: { userId: existing.userId, isRevoked: false }, data: { isRevoked: true } })
+        .catch(() => {});
+    } else if ((dto.status === 'ACTIVE' || dto.status === 'ON_LEAVE') && existing.userId) {
+      await this.prisma.user
+        .update({ where: { id: existing.userId }, data: { status: 'ACTIVE' } })
+        .catch(() => {});
+    }
+
     return this.formatStaff(updated);
   }
 
   async deleteStaff(tenantId: string, staffId: string) {
+    assertTenantId(tenantId);
     const existing = await this.prisma.saasStaff.findFirst({
       where: { id: staffId, tenantId },
     });
@@ -898,10 +1350,38 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       throw new DomainError('NOT_FOUND', 'Staff member not found');
     }
 
+    if (this.prisma.classSection?.updateMany) {
+      await this.prisma.classSection
+        .updateMany({
+          where: { tenantId, classTeacherId: staffId },
+          data: { classTeacherId: null, classTeacherName: null },
+        })
+        .catch(() => {});
+    }
+    if (typeof this.prisma.$executeRawUnsafe === 'function') {
+      await this.prisma
+        .$executeRawUnsafe(
+          `UPDATE saas_section_subject_mappings SET teacher_id = NULL, updated_at = NOW() WHERE tenant_id = $1 AND teacher_id = $2`,
+          tenantId,
+          staffId,
+        )
+        .catch(() => {});
+    }
+
+    if (existing.userId) {
+      await this.prisma.user
+        .update({ where: { id: existing.userId }, data: { status: 'INACTIVE', linkedStaffId: null } })
+        .catch(() => {});
+      await this.prisma.refreshToken
+        ?.updateMany({ where: { userId: existing.userId, isRevoked: false }, data: { isRevoked: true } })
+        .catch(() => {});
+    }
+
     await this.prisma.saasStaff.delete({
       where: { id: staffId },
     });
 
+    this.extFallback.delete(`${tenantId}:${staffId}`);
     if (await this.ensureHrTables()) {
       try {
         await this.prisma.$executeRawUnsafe(
@@ -919,22 +1399,26 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   // LEAVES
   // ----------------------------------------------------
 
-  async applyLeave(tenantId: string, userId: string, dto: LeaveApplyDto) {
+  async applyLeave(tenantId: string, userId: string, dto: LeaveApplyDto, roleKey?: string) {
+    assertTenantId(tenantId);
     if (dto.fromDate > dto.toDate) {
       throw new DomainError('VALIDATION_ERROR', 'toDate cannot be before fromDate');
     }
 
-    // Resolve staff: prefer explicit staffId (admin assigning/applying on behalf), then linked userId
-    let staff = dto.staffId
+    const staff = dto.staffId
       ? await this.prisma.saasStaff.findFirst({ where: { id: dto.staffId, tenantId } })
       : await this.prisma.saasStaff.findFirst({ where: { tenantId, userId } });
     if (!staff && dto.staffId) {
       throw new DomainError('NOT_FOUND', 'Staff member not found');
     }
-    if (!staff) {
-      staff = await this.prisma.saasStaff.findFirst({
-        where: { tenantId },
-      });
+    if (
+      dto.staffId &&
+      staff &&
+      roleKey &&
+      !['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL'].includes(roleKey.toUpperCase()) &&
+      staff.userId !== userId
+    ) {
+      throw new DomainError('FORBIDDEN', 'You can only apply leave for your own staff profile');
     }
 
     const staffId = staff ? staff.id : `stf_${userId}`;
@@ -965,7 +1449,12 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     return this.formatLeave(leave);
   }
 
-  async getLeaves(tenantId: string, query: LeavesListQueryDto) {
+  async getLeaves(
+    tenantId: string,
+    query: LeavesListQueryDto,
+    actor?: { userId?: string; roleKey?: string; permissions?: string[] },
+  ) {
+    assertTenantId(tenantId);
     const { page, pageSize, status, staffId, from, to } = query;
     const skip = (page - 1) * pageSize;
 
@@ -974,6 +1463,17 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     if (staffId) where.staffId = staffId;
     if (from) where.fromDate = { gte: from };
     if (to) where.toDate = { lte: to };
+
+    if (actor?.userId) {
+      const role = String(actor.roleKey || '').toUpperCase();
+      const canViewAll =
+        ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL'].includes(role) ||
+        (Array.isArray(actor.permissions) && actor.permissions.includes('leave.approve'));
+      if (!canViewAll) {
+        const ownStaff = await this.resolveMyStaff(tenantId, actor.userId);
+        where.staffId = ownStaff ? ownStaff.id : `stf_${actor.userId}`;
+      }
+    }
 
     const [leaves, total] = await Promise.all([
       this.prisma.saasLeave.findMany({
@@ -992,6 +1492,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async decideLeave(tenantId: string, leaveId: string, deciderUserId: string, dto: LeaveDecideDto) {
+    assertTenantId(tenantId);
     const leave = await this.prisma.saasLeave.findFirst({
       where: { id: leaveId, tenantId },
     });
@@ -1029,12 +1530,31 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     return this.formatLeave(updated);
   }
 
-  async cancelLeave(tenantId: string, leaveId: string) {
+  async cancelLeave(
+    tenantId: string,
+    leaveId: string,
+    actor?: { userId?: string; roleKey?: string },
+  ) {
+    assertTenantId(tenantId);
     const leave = await this.prisma.saasLeave.findFirst({
       where: { id: leaveId, tenantId },
     });
     if (!leave) {
       throw new DomainError('NOT_FOUND', 'Leave request not found');
+    }
+
+    if (actor) {
+      const role = String(actor.roleKey || '').toUpperCase();
+      const isAdmin = ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL'].includes(role);
+      if (!isAdmin) {
+        const ownStaff = await this.prisma.saasStaff.findFirst({
+          where: { tenantId, userId: actor.userId },
+        });
+        const ownId = ownStaff?.id || `stf_${actor.userId}`;
+        if (leave.staffId !== ownId) {
+          throw new DomainError('FORBIDDEN', 'You can only cancel your own leave requests');
+        }
+      }
     }
 
     await this.prisma.saasLeave.update({
@@ -1234,14 +1754,32 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       params.push(query.status);
       conditions.push(`status = $${params.length}`);
     }
-    const rows = await this.prisma.$queryRawUnsafe<any[]>(
-      `SELECT * FROM saas_payroll_runs WHERE ${conditions.join(' AND ')} ORDER BY month DESC, staff_name ASC`,
-      ...params,
-    );
+    const page = Math.max(1, Number(query.page || 1));
+    const pageSize = Math.min(200, Math.max(1, Number(query.pageSize || 50)));
+    const offset = (page - 1) * pageSize;
+
+    const whereClause = conditions.join(' AND ');
+    const countParams = [...params];
+    const limitParamIdx = params.length + 1;
+    const offsetParamIdx = params.length + 2;
+
+    const [countRows, rows] = await Promise.all([
+      this.prisma.$queryRawUnsafe<any[]>(
+        `SELECT COUNT(*)::int AS total FROM saas_payroll_runs WHERE ${whereClause}`,
+        ...countParams,
+      ),
+      this.prisma.$queryRawUnsafe<any[]>(
+        `SELECT * FROM saas_payroll_runs WHERE ${whereClause} ORDER BY month DESC, staff_name ASC LIMIT $${limitParamIdx} OFFSET $${offsetParamIdx}`,
+        ...params,
+        pageSize,
+        offset,
+      ),
+    ]);
+    const total = Number(countRows?.[0]?.total ?? rows?.length ?? 0);
     const items = (rows || []).map((r) => this.formatPayrollRow(r));
     return {
       items,
-      meta: { page: 1, pageSize: items.length || 50, total: items.length, totalPages: 1 },
+      meta: createPaginationMeta(page, pageSize, total),
     };
   }
 
@@ -1587,13 +2125,13 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
-  async processDueAutoPayrolls(nowDate?: Date) {
+  async processDueAutoPayrolls(nowDate?: Date, scopedTenantId?: string) {
     if (!(await this.ensureHrTables()) || !this.prisma.tenant?.findMany) {
       return { processedTenants: 0, results: [] };
     }
     const now = nowDate || this.clock.now();
     const tenants = await this.prisma.tenant.findMany({
-      where: { status: 'ACTIVE' },
+      where: { status: 'ACTIVE', ...(scopedTenantId ? { id: scopedTenantId } : {}) },
       select: { id: true, name: true },
     });
     const hhmmNow = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
@@ -1815,31 +2353,32 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       throw new DomainError('NOT_FOUND', 'Salary template not found');
     }
     const effectiveFrom = dto.effectiveFrom || new Date().toISOString().split('T')[0];
-    let updatedCount = 0;
+    const existingStaff = await this.prisma.saasStaff.findMany({ where: { tenantId } });
+    const existingIds = new Set(existingStaff.map((s) => s.id));
+    const targetIds = Array.from(new Set(dto.staffIds)).filter((id) => existingIds.has(id));
 
-    for (const staffId of dto.staffIds) {
-      const staff = await this.prisma.saasStaff.findFirst({ where: { id: staffId, tenantId } });
-      if (!staff) continue;
-      await this.updateStaff(tenantId, staffId, {
-        salaryTemplate: tpl.name,
-        salaryConfig: {
-          templateId: tpl.id,
-          templateName: tpl.name,
-          payType: tpl.payType as any,
-          effectiveFrom,
-          baseAmount: tpl.baseAmount,
-          components: tpl.components.map((c: any) => ({
-            id: c.id,
-            name: c.name,
-            type: c.type,
-            calcType: c.calcType,
-            value: c.value,
-          })),
-        },
-      });
-      updatedCount++;
-    }
-    return { templateId: tpl.id, templateName: tpl.name, updatedCount };
+    await Promise.all(
+      targetIds.map((staffId) =>
+        this.updateStaff(tenantId, staffId, {
+          salaryTemplate: tpl.name,
+          salaryConfig: {
+            templateId: tpl.id,
+            templateName: tpl.name,
+            payType: tpl.payType as any,
+            effectiveFrom,
+            baseAmount: tpl.baseAmount,
+            components: tpl.components.map((c: any) => ({
+              id: c.id,
+              name: c.name,
+              type: c.type,
+              calcType: c.calcType,
+              value: c.value,
+            })),
+          },
+        }),
+      ),
+    );
+    return { templateId: tpl.id, templateName: tpl.name, updatedCount: targetIds.length };
   }
 
   // ----------------------------------------------------
@@ -1950,18 +2489,651 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     if (!tpl) {
       throw new DomainError('NOT_FOUND', 'Leave template not found');
     }
-    let updatedCount = 0;
-    for (const staffId of dto.staffIds) {
-      const staff = await this.prisma.saasStaff.findFirst({ where: { id: staffId, tenantId } });
-      if (!staff) continue;
-      await this.upsertExtendedProfile(tenantId, staffId, {
-        leaveTemplateId: tpl.id,
-        leaveTemplate: tpl.name,
-        leaveConfig: tpl,
-      });
-      updatedCount++;
+    const existingStaff = await this.prisma.saasStaff.findMany({ where: { tenantId } });
+    const existingIds = new Set(existingStaff.map((s) => s.id));
+    const targetIds = Array.from(new Set(dto.staffIds)).filter((id) => existingIds.has(id));
+
+    await Promise.all(
+      targetIds.map((staffId) =>
+        this.upsertExtendedProfile(tenantId, staffId, {
+          leaveTemplateId: tpl.id,
+          leaveTemplate: tpl.name,
+          leaveConfig: tpl,
+        }),
+      ),
+    );
+    return { templateId: tpl.id, templateName: tpl.name, updatedCount: targetIds.length };
+  }
+
+  // ----------------------------------------------------
+  // TEACHER SELF-SERVICE PROFILE, LEAVES & PAYROLL VAULT
+  // ----------------------------------------------------
+
+  private async resolveMyStaff(tenantId: string, userId: string) {
+    assertTenantId(tenantId);
+    let staff = await this.prisma.saasStaff.findFirst({
+      where: { tenantId, userId },
+    });
+    if (!staff) {
+      const user = await this.findUserByIdInTenant(tenantId, userId);
+      if (user?.linkedStaffId) {
+        staff = await this.prisma.saasStaff.findFirst({
+          where: { id: user.linkedStaffId, tenantId },
+        });
+      }
+      if (!staff && user?.email) {
+        staff = await this.prisma.saasStaff.findFirst({
+          where: { tenantId, email: user.email },
+        });
+      }
+      if (!staff && user?.phone) {
+        staff = await this.prisma.saasStaff.findFirst({
+          where: { tenantId, phone: user.phone },
+        });
+      }
     }
-    return { templateId: tpl.id, templateName: tpl.name, updatedCount };
+    return staff;
+  }
+
+  private maskValue(val?: string | null, keepEnd = 4): string {
+    const raw = String(val || '').trim();
+    if (!raw) return '••••';
+    if (raw.length <= keepEnd) return raw;
+    return `${'•'.repeat(Math.max(4, raw.length - keepEnd))}${raw.slice(-keepEnd)}`;
+  }
+
+  private async buildLiveStaffClasses(tenantId: string, staff: any): Promise<string[]> {
+    const rawAssignments = Array.isArray(staff?.assignments) ? (staff.assignments as any[]) : [];
+    const labels: string[] = [];
+    const seen = new Set<string>();
+    const addLabel = (lbl: string) => {
+      const clean = lbl.trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        labels.push(clean);
+      }
+    };
+
+    const classTeacherSections: any[] = this.prisma.classSection?.findMany
+      ? await this.prisma.classSection
+          .findMany({
+            where: { tenantId, classTeacherId: staff.id },
+            include: { class: { select: { id: true, name: true } } },
+          })
+          .catch(() =>
+            this.prisma.classSection.findMany({
+              where: { tenantId, classTeacherId: staff.id },
+            }),
+          )
+      : [];
+
+    let sectionSubjectRows: any[] = [];
+    if (typeof this.prisma.$queryRawUnsafe === 'function') {
+      try {
+        sectionSubjectRows = await this.prisma.$queryRawUnsafe<any[]>(
+          `SELECT section_id as "sectionId", subject_id as "subjectId"
+           FROM saas_section_subject_mappings
+           WHERE tenant_id = $1 AND teacher_id = $2`,
+          tenantId,
+          staff.id,
+        );
+      } catch {
+        sectionSubjectRows = [];
+      }
+    }
+
+    const neededClassIds = Array.from(
+      new Set([
+        ...rawAssignments.filter((a) => typeof a === 'object' && a?.classId && !a.className).map((a) => a.classId),
+        ...classTeacherSections.filter((s) => s?.classId && !s?.class?.name).map((s) => s.classId),
+      ]),
+    );
+    const neededSectionIds = Array.from(
+      new Set([
+        ...rawAssignments.filter((a) => typeof a === 'object' && a?.sectionId && !a.sectionName).map((a) => a.sectionId),
+        ...sectionSubjectRows.map((r) => r.sectionId),
+      ]),
+    );
+    const neededSubjectIds = Array.from(
+      new Set([
+        ...rawAssignments.filter((a) => typeof a === 'object' && a?.subjectId && !a.subjectName).map((a) => a.subjectId),
+        ...sectionSubjectRows.map((r) => r.subjectId),
+      ]),
+    );
+
+    const [extraClasses, extraSections, extraSubjects] = await Promise.all([
+      neededClassIds.length > 0 && this.prisma.schoolClass?.findMany
+        ? this.prisma.schoolClass.findMany({
+            where: { tenantId, id: { in: neededClassIds } },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([]),
+      neededSectionIds.length > 0 && this.prisma.classSection?.findMany
+        ? this.prisma.classSection.findMany({
+            where: { tenantId, id: { in: neededSectionIds } },
+            select: { id: true, classId: true, name: true },
+          })
+        : Promise.resolve([]),
+      neededSubjectIds.length > 0 && this.prisma.schoolSubject?.findMany
+        ? this.prisma.schoolSubject.findMany({
+            where: { tenantId, id: { in: neededSubjectIds } },
+            select: { id: true, name: true },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const sectionList = [...classTeacherSections, ...(extraSections as any[])];
+    const missingClassIdsFromSections = Array.from(
+      new Set(
+        sectionList
+          .map((s) => s?.classId)
+          .filter((cid) => cid && !(extraClasses as any[]).some((c) => c.id === cid)),
+      ),
+    );
+    const missingClasses: any[] =
+      missingClassIdsFromSections.length > 0 && this.prisma.schoolClass?.findMany
+        ? await this.prisma.schoolClass.findMany({
+            where: { tenantId, id: { in: missingClassIdsFromSections } },
+            select: { id: true, name: true },
+          })
+        : [];
+
+    const classMap = new Map<string, string>([
+      ...(extraClasses as any[]).map((c) => [c.id, c.name] as [string, string]),
+      ...missingClasses.map((c) => [c.id, c.name] as [string, string]),
+    ]);
+    for (const s of classTeacherSections) {
+      if (s?.class?.id && s?.class?.name) classMap.set(s.class.id, s.class.name);
+    }
+    const sectionMap = new Map<string, { name: string; classId?: string }>();
+    for (const s of sectionList) {
+      if (s?.id) sectionMap.set(s.id, { name: s.name || s.id, classId: s.classId });
+    }
+    const subjectMap = new Map<string, string>(
+      (extraSubjects as any[]).map((sub) => [sub.id, sub.name]),
+    );
+
+    for (const a of rawAssignments) {
+      if (typeof a === 'string') {
+        addLabel(a);
+        continue;
+      }
+      const cls = a.className || classMap.get(a.classId) || a.classId || '';
+      const sec = a.sectionName || sectionMap.get(a.sectionId)?.name || a.sectionId || '';
+      const subj = a.subjectName || (a.subjectId ? subjectMap.get(a.subjectId) : '') || a.subject || '';
+      const role = a.isClassTeacher ? 'Class Teacher' : subj;
+      addLabel(`${cls}${sec ? ` - ${sec}` : ''}${role ? ` (${role})` : ''}`);
+    }
+
+    for (const sec of classTeacherSections) {
+      const clsName = sec.class?.name || classMap.get(sec.classId) || sec.classId || '';
+      addLabel(`${clsName}${sec.name ? ` - ${sec.name}` : ''} (Class Teacher)`);
+    }
+
+    for (const row of sectionSubjectRows) {
+      const secInfo = sectionMap.get(row.sectionId);
+      const clsName = secInfo?.classId ? classMap.get(secInfo.classId) || secInfo.classId : '';
+      const secName = secInfo?.name || row.sectionId || '';
+      const subjName = subjectMap.get(row.subjectId) || row.subjectId || '';
+      if (clsName || secName) {
+        addLabel(`${clsName}${secName ? ` - ${secName}` : ''}${subjName ? ` (${subjName})` : ''}`);
+      }
+    }
+
+    return labels;
+  }
+
+  async getMyProfile(tenantId: string, userId: string) {
+    assertTenantId(tenantId);
+    const [staff, user] = await Promise.all([
+      this.resolveMyStaff(tenantId, userId),
+      this.findUserByIdInTenant(tenantId, userId),
+    ]);
+    if (!staff) {
+      return {
+        id: userId,
+        name: user?.name || '',
+        empId: '',
+        designation: user?.roleName || user?.roleKey || 'Staff',
+        qualification: '',
+        email: user?.email || '',
+        phone: user?.phone || '',
+        panMasked: 'Not configured',
+        bankMasked: 'Not configured',
+        uan: '',
+        classes: [],
+        leaveBalances: { casual: 0, sick: 0, earned: 0 },
+      };
+    }
+
+    const [detail, ext, classes] = await Promise.all([
+      this.getStaffById(tenantId, staff.id),
+      this.getExtendedProfile(tenantId, staff.id),
+      this.buildLiveStaffClasses(tenantId, staff),
+    ]);
+
+    const balMap = new Map<string, number>();
+    for (const b of detail.leaveBalance || []) {
+      balMap.set(b.type, Math.max(0, Number(b.total || 0) - Number(b.used || 0)));
+    }
+
+    const panRaw = String(ext.panNumber || '').trim();
+    const panMasked = panRaw
+      ? (panRaw.length >= 6 ? `${panRaw.slice(0, 5)}****${panRaw.slice(-1)}` : panRaw)
+      : 'Not configured';
+    const bankName = String(ext.bankName || '').trim();
+    const acctRaw = String(ext.bankAccountNumber || '').trim();
+    const bankMasked = bankName || acctRaw
+      ? `${bankName || 'Bank'} •••• ${acctRaw ? acctRaw.slice(-4) : '----'}`
+      : 'Not configured';
+
+    return {
+      id: staff.id,
+      name: staff.fullName,
+      empId: staff.employeeCode || staff.id,
+      designation: staff.designation || '',
+      qualification: staff.qualification || '',
+      email: staff.email || user?.email || '',
+      phone: staff.phone || user?.phone || '',
+      panMasked,
+      bankMasked,
+      uan: String(ext.uanNumber || ''),
+      classes,
+      leaveBalances: {
+        casual: balMap.get('CASUAL') ?? 0,
+        sick: balMap.get('SICK') ?? 0,
+        earned: balMap.get('EARNED') ?? 0,
+      },
+    };
+  }
+
+  async updateMyProfile(
+    tenantId: string,
+    userId: string,
+    body: { phone?: string; email?: string; qualification?: string; payrollPin?: string | null },
+  ) {
+    assertTenantId(tenantId);
+    const staff = await this.resolveMyStaff(tenantId, userId);
+
+    if (body.email) {
+      const conflictUser = await this.prisma.user.findFirst({
+        where: { tenantId, email: body.email },
+      });
+      if (conflictUser && conflictUser.id !== userId) {
+        throw new DomainError('DUPLICATE_ENTRY', `Email '${body.email}' is already in use in this school`);
+      }
+    }
+
+    if (staff) {
+      await this.prisma.saasStaff.update({
+        where: { id: staff.id },
+        data: {
+          ...(body.phone ? { phone: body.phone } : {}),
+          ...(body.email ? { email: body.email } : {}),
+          ...(body.qualification !== undefined ? { qualification: body.qualification || null } : {}),
+        },
+      });
+      if (body.payrollPin !== undefined) {
+        const pinPatch: Record<string, any> = {};
+        this.applyPayrollPinPatch(tenantId, staff.id, pinPatch, body.payrollPin);
+        if (Object.keys(pinPatch).length > 0) {
+          await this.upsertExtendedProfile(tenantId, staff.id, pinPatch);
+        }
+      }
+    }
+    if (body.phone || body.email) {
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          ...(body.phone ? { phone: body.phone } : {}),
+          ...(body.email ? { email: body.email } : {}),
+        },
+      }).catch(() => {});
+    }
+    return this.getMyProfile(tenantId, userId);
+  }
+
+  async getMyLeaves(tenantId: string, userId: string) {
+    assertTenantId(tenantId);
+    const [staff, profile] = await Promise.all([
+      this.resolveMyStaff(tenantId, userId),
+      this.getMyProfile(tenantId, userId),
+    ]);
+    const targetStaffId = staff ? staff.id : `stf_${userId}`;
+    const leaves = await this.prisma.saasLeave.findMany({
+      where: { tenantId, staffId: targetStaffId },
+      orderBy: { createdAt: 'desc' },
+    });
+    return {
+      balances: profile.leaveBalances,
+      items: leaves.map((l) => this.formatLeave(l)),
+    };
+  }
+
+  async verifyMyPayrollPin(tenantId: string, userId: string, pin: string) {
+    assertTenantId(tenantId);
+    const trimmedPin = pin.trim();
+    if (!/^\d{4}$/.test(trimmedPin)) {
+      throw new DomainError('VALIDATION_ERROR', 'Enter a valid 4-digit HR Payroll PIN');
+    }
+
+    const rateKey = `${tenantId}:${userId}`;
+    const now = Date.now();
+    const existingRate = this.pinRateStore.get(rateKey);
+    if (existingRate?.lockedUntil && existingRate.lockedUntil > now) {
+      throw new DomainError('RATE_LIMITED', 'Too many failed HR Payroll PIN attempts. Try again in 15 minutes.');
+    }
+
+    const staff = await this.resolveMyStaff(tenantId, userId);
+    const ext = staff ? await this.getExtendedProfile(tenantId, staff.id) : {};
+    const configuredHash = String(ext?.payrollPinHash || '').trim();
+    const configuredLegacyPin = String(ext?.payrollPin || '').trim();
+    if (!staff || (!configuredHash && !configuredLegacyPin)) {
+      throw new DomainError(
+        'FORBIDDEN',
+        'HR Payroll PIN is not configured for this profile. Ask your School Administrator to set a PIN.',
+      );
+    }
+
+    let matches = false;
+    if (configuredHash) {
+      const computedHash = this.hashPayrollPin(tenantId, staff.id, trimmedPin);
+      const expectedBuf = Buffer.from(configuredHash);
+      const providedBuf = Buffer.from(computedHash);
+      matches =
+        expectedBuf.length === providedBuf.length &&
+        crypto.timingSafeEqual(expectedBuf, providedBuf);
+    } else if (configuredLegacyPin) {
+      const expectedBuf = Buffer.from(configuredLegacyPin);
+      const providedBuf = Buffer.from(trimmedPin);
+      matches =
+        expectedBuf.length === providedBuf.length &&
+        crypto.timingSafeEqual(expectedBuf, providedBuf);
+    }
+
+    if (!matches) {
+      if (this.pinRateStore.size >= 5000) {
+        for (const [k, v] of this.pinRateStore.entries()) {
+          if (v.expiresAt <= now) this.pinRateStore.delete(k);
+        }
+        while (this.pinRateStore.size >= 5000) {
+          const oldest = this.pinRateStore.keys().next().value;
+          if (!oldest) break;
+          this.pinRateStore.delete(oldest);
+        }
+      }
+      const nextCount = (existingRate && existingRate.expiresAt > now ? existingRate.count : 0) + 1;
+      const ttlMs = 15 * 60 * 1000;
+      this.pinRateStore.set(rateKey, {
+        count: nextCount,
+        lockedUntil: nextCount >= 5 ? now + ttlMs : undefined,
+        expiresAt: now + ttlMs,
+      });
+      throw new DomainError('VALIDATION_ERROR', 'Invalid 4-digit HR Payroll PIN');
+    }
+
+    this.pinRateStore.delete(rateKey);
+    return { verified: true };
+  }
+
+  async getMyPayslips(tenantId: string, userId: string) {
+    assertTenantId(tenantId);
+    const profile = await this.getMyProfile(tenantId, userId);
+    let runs: any[] = [];
+    if (await this.ensureHrTables()) {
+      try {
+        runs = await this.prisma.$queryRawUnsafe<any[]>(
+          `SELECT * FROM saas_payroll_runs WHERE tenant_id = $1 AND staff_id = $2 ORDER BY month DESC`,
+          tenantId,
+          profile.id,
+        );
+      } catch {
+        runs = [];
+      }
+    }
+
+    const slips = (runs || []).map((r) => {
+      const bd = r.breakdown && typeof r.breakdown === 'object' ? r.breakdown : {};
+      const earnings = Array.isArray(bd.earnings)
+        ? bd.earnings
+        : [
+            { label: 'Basic Pay', amount: Number(r.basic_salary || 0) },
+            { label: 'Allowances', amount: Number(r.allowances || 0) },
+          ];
+      const deductions = Array.isArray(bd.deductions)
+        ? bd.deductions
+        : [
+            { label: 'Deductions', amount: Number(r.deductions || 0) },
+          ];
+
+      return {
+        id: r.id,
+        month: r.month,
+        monthLabel: bd.monthLabel || r.month,
+        payDate: bd.payDate || (r.paid_at ? String(r.paid_at).slice(0, 10) : ''),
+        netPay: Number(r.net_salary || 0),
+        grossPay: Number(r.gross_salary || 0),
+        totalDeductions: Number(r.deductions || 0),
+        status: r.status || 'GENERATED',
+        earnings,
+        deductions,
+      };
+    });
+
+    const ytdNetPaid = slips.reduce((sum, s) => sum + Number(s.netPay || 0), 0);
+
+    return {
+      staffId: profile.id,
+      empId: profile.empId,
+      panMasked: profile.panMasked,
+      uan: profile.uan,
+      bankMasked: profile.bankMasked,
+      ytdNetPaid,
+      slipsCount: slips.length,
+      items: slips,
+    };
+  }
+
+  private generateTemporaryPassword(length = 12): string {
+    const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+    const lower = 'abcdefghijkmnopqrstuvwxyz';
+    const digits = '23456789';
+    const symbols = '!@#$%&*';
+    const all = upper + lower + digits + symbols;
+
+    const chars = [
+      upper[crypto.randomInt(upper.length)],
+      lower[crypto.randomInt(lower.length)],
+      digits[crypto.randomInt(digits.length)],
+      symbols[crypto.randomInt(symbols.length)],
+    ];
+
+    for (let i = chars.length; i < length; i++) {
+      chars.push(all[crypto.randomInt(all.length)]);
+    }
+
+    for (let i = chars.length - 1; i > 0; i--) {
+      const j = crypto.randomInt(i + 1);
+      [chars[i], chars[j]] = [chars[j], chars[i]];
+    }
+
+    return chars.join('');
+  }
+
+  async resetStaffPassword(
+    tenantId: string,
+    actor: { userId?: string; roleKey?: string; isPlatformOwner?: boolean },
+    staffId: string,
+  ) {
+    assertTenantId(tenantId);
+    const roleKey = String(actor?.roleKey || '').toUpperCase();
+    const isAdmin =
+      Boolean(actor?.isPlatformOwner) ||
+      ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN'].includes(roleKey);
+
+    if (!isAdmin) {
+      throw new DomainError('FORBIDDEN', 'Only School Admin can reset staff passwords');
+    }
+
+    const staff = await this.prisma.saasStaff.findFirst({
+      where: { id: staffId, tenantId },
+    });
+
+    if (!staff) {
+      throw new DomainError('NOT_FOUND', 'Staff member not found');
+    }
+
+    let user = await this.prisma.user.findFirst({
+      where: {
+        tenantId,
+        OR: [
+          ...(staff.userId ? [{ id: staff.userId }] : []),
+          { linkedStaffId: staffId },
+          ...(staff.email ? [{ email: staff.email }] : []),
+        ],
+      },
+    });
+    if (!user && staff.email) {
+      user = await this.prisma.user.findFirst({
+        where: {
+          tenantId,
+          email: { equals: staff.email, mode: 'insensitive' } as any,
+        },
+      }).catch(() => null);
+    }
+
+    const temporaryPassword = this.generateTemporaryPassword(12);
+    const passwordHash = await argon2.hash(temporaryPassword, { type: argon2.argon2id });
+    const staffName = [staff.firstName, staff.lastName].filter(Boolean).join(' ') || user?.name || 'Staff Member';
+
+    if (!user) {
+      if (!staff.email && !staff.phone) {
+        throw new DomainError(
+          'VALIDATION_ERROR',
+          'Staff member has no email or phone number to create a portal login account',
+        );
+      }
+
+      const resolvedRole = await this.resolveTenantRole(tenantId, staff.roleId);
+      const newUserId = await this.idGen.nextId('USR', tenantId);
+      const loginEmail = staff.email || `${staff.employeeCode.toLowerCase()}@staff.local`;
+
+      user = await this.prisma.$transaction(async (tx) => {
+        const createdUser = await tx.user.create({
+          data: {
+            id: newUserId,
+            tenantId,
+            name: staffName,
+            email: loginEmail,
+            phone: staff.phone,
+            passwordHash,
+            roleId: resolvedRole.id,
+            roleKey: resolvedRole.key,
+            roleName: resolvedRole.name,
+            status: 'ACTIVE',
+            mustChangePassword: true,
+            lastLoginAt: null,
+            linkedStaffId: staff.id,
+          },
+        });
+
+        await tx.saasStaff.update({
+          where: { id: staff.id },
+          data: { userId: createdUser.id },
+        });
+
+        return createdUser;
+      });
+    } else {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.user.update({
+          where: { id: user!.id },
+          data: {
+            passwordHash,
+            mustChangePassword: true,
+            lastLoginAt: null,
+            linkedStaffId: user!.linkedStaffId || staff.id,
+            status: user!.status === 'INVITED' ? 'ACTIVE' : user!.status,
+          },
+        });
+
+        if (!staff.userId) {
+          await tx.saasStaff.update({
+            where: { id: staff.id },
+            data: { userId: user!.id },
+          });
+        }
+
+        await tx.refreshToken.updateMany({
+          where: { userId: user!.id, isRevoked: false },
+          data: { isRevoked: true },
+        });
+      });
+    }
+
+    const targetEmail = staff.email || user.email || '';
+    let emailSent = false;
+
+    if (targetEmail && this.mailService) {
+      try {
+        const mailResult = await this.mailService.sendMailDetailed({
+          tenantId,
+          to: targetEmail,
+          subject: 'Your School ERP Temporary Password',
+          text: [
+            `Hello ${staffName},`,
+            '',
+            'Your School ERP password has been reset by your School Administrator.',
+            `Employee ID: ${staff.employeeCode}`,
+            `Temporary Password: ${temporaryPassword}`,
+            '',
+            'Please sign in using this temporary password and change it within 48 hours of first login.',
+          ].join('\n'),
+          html: `
+            <p>Hello ${String(staffName).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')},</p>
+            <p>Your School ERP password has been reset by your School Administrator.</p>
+            <p><strong>Employee ID:</strong> ${String(staff.employeeCode || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</p>
+            <p><strong>Temporary Password:</strong> <code>${String(temporaryPassword).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</code></p>
+            <p>Please sign in using this temporary password and change it within 48 hours of first login.</p>
+          `,
+        });
+        emailSent = Boolean(mailResult?.sent);
+      } catch (err: any) {
+        this.logger.warn(`Failed to send staff password reset email for ${staffId}: ${err?.message || err}`);
+      }
+    }
+
+    try {
+      await this.prisma.auditLog.create({
+        data: {
+          id: this.idGen.generate('AUD'),
+          tenantId,
+          userId: actor.userId || 'SYSTEM',
+          action: 'STAFF_PASSWORD_RESET',
+          entityType: 'Staff',
+          entityId: staff.id,
+          changes: {
+            staffId: staff.id,
+            targetUserId: user.id,
+            targetEmail: targetEmail || null,
+            emailSent,
+          },
+        },
+      });
+    } catch (err: any) {
+      this.logger.warn(`Failed to write audit log for staff password reset ${staffId}: ${err?.message || err}`);
+    }
+
+    return {
+      reset: true,
+      staffId: staff.id,
+      emailSent,
+      targetEmail: targetEmail || null,
+      temporaryPassword,
+      message: emailSent
+        ? `Temporary password sent to ${targetEmail}`
+        : 'Temporary password generated. Email delivery is not configured or failed; share the temporary password securely.',
+    };
   }
 }
 

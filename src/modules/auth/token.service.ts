@@ -9,7 +9,11 @@ import { DomainError } from '../../common/domain.error';
 export interface TokenUserContext {
   id: string;
   tenantId?: string | null;
+  schoolId?: string | null;
+  roleId?: string | null;
   roleKey: string;
+  roleName?: string | null;
+  linkedStaffId?: string | null;
   permissions: string[];
   twoFactorVerified?: boolean;
 }
@@ -34,11 +38,16 @@ export class TokenService {
   }
 
   generateAccessToken(user: TokenUserContext): string {
+    const tenantId = user.tenantId || user.schoolId || undefined;
     return jwt.sign(
       {
         sub: user.id,
-        tenantId: user.tenantId || undefined,
+        tenantId,
+        schoolId: user.schoolId || tenantId,
+        ...(user.roleId ? { roleId: user.roleId } : {}),
         roleKey: user.roleKey,
+        ...(user.roleName ? { roleName: user.roleName } : {}),
+        ...(user.linkedStaffId ? { linkedStaffId: user.linkedStaffId } : {}),
         permissions: user.permissions,
         isPlatformOwner: user.roleKey === 'PLATFORM_OWNER',
         twoFactorVerified: user.twoFactorVerified ?? true,
@@ -52,14 +61,15 @@ export class TokenService {
     const accessToken = this.generateAccessToken(user);
     const rawRefreshToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = this.hashToken(rawRefreshToken);
-    const familyId = this.idGen.generate('RTF');
+    const familyId = await this.idGen.nextId('RTF', user.tenantId || undefined);
+    const tokenId = await this.idGen.nextId('RT', user.tenantId || undefined);
     const expiresInDays = rememberMe ? 30 : 7;
     const expiresAt = new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000);
 
     try {
       await this.prisma.refreshToken.create({
         data: {
-          id: this.idGen.generate('RT'),
+          id: tokenId,
           userId: user.id,
           tokenHash,
           familyId,
@@ -115,6 +125,24 @@ export class TokenService {
     }
 
     const user = tokenRecord.user;
+    if (!user || user.status === 'INACTIVE') {
+      throw new DomainError('UNAUTHENTICATED', 'Account is deactivated');
+    }
+    if (user.tenantId && this.prisma.saasStaff?.findFirst) {
+      const linkedStaff = await this.prisma.saasStaff.findFirst({
+        where: {
+          tenantId: user.tenantId,
+          OR: [
+            ...((user as any).linkedStaffId ? [{ id: (user as any).linkedStaffId }] : []),
+            { userId: user.id },
+          ],
+        },
+        select: { id: true, status: true },
+      });
+      if (linkedStaff && (linkedStaff.status === 'RESIGNED' || linkedStaff.status === 'TERMINATED')) {
+        throw new DomainError('UNAUTHENTICATED', 'Staff employment is no longer active');
+      }
+    }
 
     // Revoke current token
     await this.prisma.refreshToken.update({
@@ -127,9 +155,10 @@ export class TokenService {
     const nextTokenHash = this.hashToken(nextRawToken);
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
 
+    const nextTokenId = await this.idGen.nextId('RT', user.tenantId || undefined);
     await this.prisma.refreshToken.create({
       data: {
-        id: this.idGen.generate('RT'),
+        id: nextTokenId,
         userId: tokenRecord.userId,
         tokenHash: nextTokenHash,
         familyId: tokenRecord.familyId,
@@ -138,11 +167,17 @@ export class TokenService {
       },
     });
 
-    const permissions = Array.isArray(user.role.permissions) ? (user.role.permissions as string[]) : [];
+    const permissions = Array.isArray(user.role?.permissions) ? (user.role.permissions as string[]) : [];
+    const roleKey = (user.role as any)?.key || user.roleKey;
+    const roleName = user.roleName || (user.role as any)?.name || undefined;
     const accessToken = this.generateAccessToken({
       id: user.id,
       tenantId: user.tenantId,
-      roleKey: user.roleKey,
+      schoolId: user.tenantId,
+      roleId: user.roleId,
+      roleKey,
+      roleName,
+      linkedStaffId: (user as any).linkedStaffId || null,
       permissions,
       twoFactorVerified: true,
     });

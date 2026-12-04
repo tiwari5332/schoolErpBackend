@@ -499,6 +499,283 @@ describe('Phase B1: Identity & SaaS Module Suite', () => {
       ).rejects.toThrow(DomainError);
     });
 
+    it('should allow Teacher and Parent login without tenantId (and ignore tenantId when portal is TEACHER/PARENT)', async () => {
+      const mockPrisma = createMockPrisma();
+      const tokenService = new TokenService(mockPrisma, idGen);
+      const authRepo = {
+        findTenantBySlug: vi.fn(async () => null),
+        findTenantById: vi.fn(async (id: string) => mockTenants.find((t) => t.id === id) || null),
+        findUserByIdentifier: vi.fn(async (ident: string, tId?: string) => {
+          return mockUsers.find((u) => u.email === ident && (!tId || u.tenantId === tId)) || null;
+        }),
+        updateLastLogin: vi.fn(),
+        getLatestSubscription: vi.fn(async () => mockSubscriptions[0]),
+        getActiveSession: vi.fn(async () => null),
+      } as any;
+
+      const authService = new AuthService(authRepo, tokenService, clock, idGen);
+      const passwordHash = await argon2.hash('Secret@123', { type: argon2.argon2id });
+
+      const tenant = {
+        id: 'ten_sunrise',
+        name: 'Sunrise School',
+        slug: 'sunrise',
+        status: 'ACTIVE',
+        email: 'info@sunrise.edu',
+        createdAt: new Date(),
+      };
+      mockTenants.push(tenant);
+
+      const teacherRole = { id: 'rol_teacher', key: 'TEACHER', name: 'Teacher', permissions: ['dashboard.view'] };
+      const parentRole = { id: 'rol_parent', key: 'PARENT', name: 'Parent', permissions: ['portal.view'] };
+      mockUsers.push(
+        {
+          id: 'usr_teacher_1',
+          tenantId: 'ten_sunrise',
+          name: 'Anita Teacher',
+          email: 'anita.teacher@sunrise.edu',
+          passwordHash,
+          roleId: teacherRole.id,
+          roleKey: 'TEACHER',
+          roleName: 'Teacher',
+          role: teacherRole,
+          status: 'ACTIVE',
+          mustChangePassword: false,
+          createdAt: new Date(),
+        },
+        {
+          id: 'usr_parent_1',
+          tenantId: 'ten_sunrise',
+          name: 'Rajesh Parent',
+          email: 'rajesh.parent@gmail.com',
+          passwordHash,
+          roleId: parentRole.id,
+          roleKey: 'PARENT',
+          roleName: 'Parent',
+          role: parentRole,
+          status: 'ACTIVE',
+          mustChangePassword: false,
+          createdAt: new Date(),
+        },
+      );
+
+      // Teacher login without tenantId
+      const teacherRes = await authService.login({
+        identifier: 'anita.teacher@sunrise.edu',
+        password: 'Secret@123',
+      });
+      expect(teacherRes.accessToken).toBeDefined();
+      expect(teacherRes.user.roleKey).toBe('TEACHER');
+      expect(teacherRes.tenant?.id).toBe('ten_sunrise');
+
+      // Parent login with portal='PARENT' ignores any stale tenantId
+      const parentRes = await authService.login({
+        identifier: 'rajesh.parent@gmail.com',
+        password: 'Secret@123',
+        portal: 'PARENT',
+        tenantId: 'ten_wrong_or_stale',
+      });
+      expect(parentRes.accessToken).toBeDefined();
+      expect(parentRes.user.roleKey).toBe('PARENT');
+      expect(parentRes.tenant?.id).toBe('ten_sunrise');
+    });
+
+    it('should enforce 48-hour temporary password change window from first login', async () => {
+      const mockPrisma = createMockPrisma();
+      const tokenService = new TokenService(mockPrisma, idGen);
+      const authRepo = {
+        findTenantBySlug: vi.fn(async () => null),
+        findTenantById: vi.fn(async (id: string) => mockTenants.find((t) => t.id === id) || null),
+        findUserByIdentifier: vi.fn(async (ident: string) => mockUsers.find((u) => u.email === ident) || null),
+        updateLastLogin: vi.fn(async (id: string) => {
+          const u = mockUsers.find((x) => x.id === id);
+          if (u) u.lastLoginAt = new Date();
+        }),
+        getLatestSubscription: vi.fn(async () => mockSubscriptions[0]),
+      } as any;
+
+      const authService = new AuthService(authRepo, tokenService, clock, idGen);
+      const passwordHash = await argon2.hash('TempPass@1', { type: argon2.argon2id });
+
+      mockTenants.push({
+        id: 'ten_sunrise',
+        name: 'Sunrise School',
+        slug: 'sunrise',
+        status: 'ACTIVE',
+        email: 'info@sunrise.edu',
+        createdAt: new Date(),
+      });
+
+      const teacherRole = { id: 'rol_teacher', key: 'TEACHER', name: 'Teacher', permissions: ['dashboard.view'] };
+      const teacherUser: any = {
+        id: 'usr_temp_teacher',
+        tenantId: 'ten_sunrise',
+        name: 'Temp Teacher',
+        email: 'temp.teacher@sunrise.edu',
+        passwordHash,
+        roleId: teacherRole.id,
+        roleKey: 'TEACHER',
+        roleName: 'Teacher',
+        role: teacherRole,
+        status: 'ACTIVE',
+        mustChangePassword: true,
+        lastLoginAt: null,
+        createdAt: new Date(),
+      };
+      mockUsers.push(teacherUser);
+
+      // 1. First login starts 48-hour clock and returns deadline
+      const firstLogin: any = await authService.login({
+        identifier: 'temp.teacher@sunrise.edu',
+        password: 'TempPass@1',
+      });
+      expect(firstLogin.mustChangePassword).toBe(true);
+      expect(firstLogin.passwordChangeDeadline).toBeDefined();
+      expect(firstLogin.tempPasswordHoursRemaining).toBe(48);
+      expect(authRepo.updateLastLogin).toHaveBeenCalledTimes(1);
+
+      // 2. Second login within 48 hours succeeds without resetting lastLoginAt
+      teacherUser.lastLoginAt = new Date(Date.now() - 10 * 60 * 60 * 1000); // 10 hours ago
+      const secondLogin: any = await authService.login({
+        identifier: 'temp.teacher@sunrise.edu',
+        password: 'TempPass@1',
+      });
+      expect(secondLogin.mustChangePassword).toBe(true);
+      expect(secondLogin.tempPasswordHoursRemaining).toBe(38);
+      expect(authRepo.updateLastLogin).toHaveBeenCalledTimes(1); // Not reset
+
+      // 3. Login after 48 hours without changing password is rejected
+      teacherUser.lastLoginAt = new Date(Date.now() - 49 * 60 * 60 * 1000); // 49 hours ago
+      await expect(
+        authService.login({
+          identifier: 'temp.teacher@sunrise.edu',
+          password: 'TempPass@1',
+        }),
+      ).rejects.toThrow(/48 hours/i);
+    });
+
+    it('should ignore stale/unknown X-Tenant-Id header during login when tenantId was not in body', async () => {
+      const mockPrisma = createMockPrisma();
+      const tokenService = new TokenService(mockPrisma, idGen);
+      const authRepo = {
+        findTenantBySlug: vi.fn(async () => null),
+        findTenantById: vi.fn(async (id: string) => mockTenants.find((t) => t.id === id) || null),
+        findUserByIdentifier: vi.fn(async (ident: string, tId?: string) => {
+          return mockUsers.find((u) => u.email === ident && (!tId || u.tenantId === tId)) || null;
+        }),
+        updateLastLogin: vi.fn(),
+        getLatestSubscription: vi.fn(async () => mockSubscriptions[0]),
+      } as any;
+
+      const authService = new AuthService(authRepo, tokenService, clock, idGen);
+      const passwordHash = await argon2.hash('vS3BkW@JerTg', { type: argon2.argon2id });
+
+      const tenant = {
+        id: 'SCH-RKIC-0001',
+        name: 'RKIC School',
+        slug: 'rkic-school',
+        status: 'ACTIVE',
+        email: 'info@rkic.edu',
+        createdAt: new Date(),
+      };
+      mockTenants.push(tenant);
+
+      const role = { id: 'rol_teacher', key: 'TEACHER', name: 'Teacher', permissions: ['dashboard.view'] };
+      mockUsers.push({
+        id: 'RKIC-USR-0002',
+        tenantId: 'SCH-RKIC-0001',
+        name: 'Shubham',
+        email: 'tiwarishubham5332@gmail.com',
+        passwordHash,
+        roleId: role.id,
+        roleKey: 'TEACHER',
+        roleName: 'Teacher',
+        role,
+        status: 'ACTIVE',
+        mustChangePassword: false,
+        createdAt: new Date(),
+      });
+
+      const res = await authService.login({
+        identifier: 'tiwarishubham5332@gmail.com',
+        password: 'vS3BkW@JerTg',
+        tenantId: 'DPHS_DELHI_01',
+        tenantSlug: 'dphs-delhi',
+        tenantFromHeader: true,
+        rememberMe: true,
+      });
+
+      expect(res.accessToken).toBeDefined();
+      expect(res.tenant?.id).toBe('SCH-RKIC-0001');
+    });
+
+    it('should enforce 48-hour window to change dummy password after first login', async () => {
+      const mockPrisma = createMockPrisma();
+      const tokenService = new TokenService(mockPrisma, idGen);
+      const authRepo = {
+        findTenantBySlug: vi.fn(async () => null),
+        findTenantById: vi.fn(async (id: string) => mockTenants.find((t) => t.id === id) || null),
+        findUserByIdentifier: vi.fn(async (ident: string) => mockUsers.find((u) => u.email === ident) || null),
+        updateLastLogin: vi.fn(async (id: string) => {
+          const u = mockUsers.find((x) => x.id === id);
+          if (u) u.lastLoginAt = new Date();
+        }),
+        getLatestSubscription: vi.fn(async () => mockSubscriptions[0]),
+        getActiveSession: vi.fn(async () => null),
+      } as any;
+
+      const authService = new AuthService(authRepo, tokenService, clock, idGen);
+      const passwordHash = await argon2.hash('Dummy@1234', { type: argon2.argon2id });
+
+      const role = { id: 'rol_t', key: 'TEACHER', name: 'Teacher', permissions: ['dashboard.view'] };
+      const teacherUser: any = {
+        id: 'usr_temp_teacher',
+        tenantId: 'ten_sunrise',
+        name: 'Temp Teacher',
+        email: 'temp.teacher@sunrise.edu',
+        passwordHash,
+        roleId: role.id,
+        roleKey: 'TEACHER',
+        roleName: 'Teacher',
+        role,
+        status: 'ACTIVE',
+        mustChangePassword: true,
+        lastLoginAt: null,
+        createdAt: new Date(),
+      };
+      mockUsers.push(teacherUser);
+
+      // 1. First login succeeds & starts 48h countdown
+      const firstLogin: any = await authService.login({
+        identifier: 'temp.teacher@sunrise.edu',
+        password: 'Dummy@1234',
+      });
+      expect(firstLogin.accessToken).toBeDefined();
+      expect(firstLogin.mustChangePassword).toBe(true);
+      expect(firstLogin.passwordChangeDeadline).toBeDefined();
+      expect(firstLogin.tempPasswordHoursRemaining).toBe(48);
+      expect(authRepo.updateLastLogin).toHaveBeenCalledTimes(1);
+
+      // 2. Login 10 hours later still succeeds without resetting firstLoginAt
+      teacherUser.lastLoginAt = new Date(Date.now() - 10 * 60 * 60 * 1000);
+      const secondLogin: any = await authService.login({
+        identifier: 'temp.teacher@sunrise.edu',
+        password: 'Dummy@1234',
+      });
+      expect(secondLogin.accessToken).toBeDefined();
+      expect(secondLogin.mustChangePassword).toBe(true);
+      expect(authRepo.updateLastLogin).toHaveBeenCalledTimes(1); // Not overwritten!
+
+      // 3. Login after 49 hours without changing dummy password is rejected
+      teacherUser.lastLoginAt = new Date(Date.now() - 49 * 60 * 60 * 1000);
+      await expect(
+        authService.login({
+          identifier: 'temp.teacher@sunrise.edu',
+          password: 'Dummy@1234',
+        }),
+      ).rejects.toThrow(/48 hours/i);
+    });
+
     it('should return list of tenants with only id and name, and support search by name', async () => {
       const mockPrisma = createMockPrisma();
       const tokenService = new TokenService(mockPrisma, idGen);

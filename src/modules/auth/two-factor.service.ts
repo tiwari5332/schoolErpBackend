@@ -23,11 +23,12 @@ const MAX_ATTEMPTS = 5;
 const LOCKOUT_SECONDS = 15 * 60;
 const LOGIN_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const ENROLL_CHALLENGE_TTL_MS = 10 * 60 * 1000;
+const MAX_MEMORY_RATE_ENTRIES = 10_000;
 
 @Injectable()
 export class TwoFactorService implements OnModuleInit {
   private readonly logger = new Logger(TwoFactorService.name);
-  private readonly memoryRateStore = new Map<string, { count: number; lockedUntil?: number }>();
+  private readonly memoryRateStore = new Map<string, { count: number; lockedUntil?: number; expiresAt: number }>();
 
   constructor(
     private readonly prisma: PrismaService,
@@ -128,22 +129,44 @@ export class TwoFactorService implements OnModuleInit {
     }
 
     const mem = this.memoryRateStore.get(key);
-    if (mem?.lockedUntil && mem.lockedUntil > now) {
-      throw new DomainError(
-        'RATE_LIMITED',
-        'Too many invalid 2FA attempts. Account verification temporarily locked for 15 minutes.',
-      );
+    if (mem) {
+      if (mem.expiresAt <= now) {
+        this.memoryRateStore.delete(key);
+      } else if (mem.lockedUntil && mem.lockedUntil > now) {
+        throw new DomainError(
+          'RATE_LIMITED',
+          'Too many invalid 2FA attempts. Account verification temporarily locked for 15 minutes.',
+        );
+      }
+    }
+  }
+
+  private pruneMemoryRateStore(now: number) {
+    if (this.memoryRateStore.size < MAX_MEMORY_RATE_ENTRIES) return;
+    for (const [entryKey, entryVal] of this.memoryRateStore.entries()) {
+      if (entryVal.expiresAt <= now) {
+        this.memoryRateStore.delete(entryKey);
+      }
+      if (this.memoryRateStore.size < MAX_MEMORY_RATE_ENTRIES) break;
+    }
+    while (this.memoryRateStore.size >= MAX_MEMORY_RATE_ENTRIES) {
+      const oldestKey = this.memoryRateStore.keys().next().value;
+      if (!oldestKey) break;
+      this.memoryRateStore.delete(oldestKey);
     }
   }
 
   private async recordFailure(userId: string): Promise<void> {
     const key = `2fa:lock:${userId}`;
     const now = Date.now();
-    const current = this.memoryRateStore.get(key) || { count: 0 };
+    this.pruneMemoryRateStore(now);
+    const existing = this.memoryRateStore.get(key);
+    const current = existing && existing.expiresAt > now ? existing : { count: 0 };
     const nextCount = current.count + 1;
     const nextState = {
       count: nextCount,
       lockedUntil: nextCount >= MAX_ATTEMPTS ? now + LOCKOUT_SECONDS * 1000 : undefined,
+      expiresAt: now + LOCKOUT_SECONDS * 1000,
     };
     this.memoryRateStore.set(key, nextState);
 
@@ -284,14 +307,18 @@ export class TwoFactorService implements OnModuleInit {
   private async replaceRecoveryCodes(userId: string): Promise<string[]> {
     const plainCodes = generateRecoveryCodes(8);
     await this.prisma.twoFactorRecoveryCode.deleteMany({ where: { userId } });
-    for (const code of plainCodes) {
-      await this.prisma.twoFactorRecoveryCode.create({
-        data: {
-          id: this.idGen.generate('TFR' as any),
-          userId,
-          codeHash: hashRecoveryCode(code),
-        },
-      });
+    const records = plainCodes.map((code) => ({
+      id: `tfr_${crypto.randomBytes(12).toString('hex')}`,
+      userId,
+      codeHash: hashRecoveryCode(code),
+    }));
+    const createManyFn = (this.prisma.twoFactorRecoveryCode as any).createMany;
+    if (typeof createManyFn === 'function') {
+      await createManyFn.call(this.prisma.twoFactorRecoveryCode, { data: records });
+    } else {
+      await Promise.all(
+        records.map((data) => this.prisma.twoFactorRecoveryCode.create({ data })),
+      );
     }
     return plainCodes;
   }
@@ -631,7 +658,11 @@ export class TwoFactorService implements OnModuleInit {
       {
         id: user.id,
         tenantId: user.tenantId,
-        roleKey: user.roleKey,
+        schoolId: user.tenantId,
+        roleId: user.roleId,
+        roleKey: (user.role as any)?.key || user.roleKey,
+        roleName: user.roleName || (user.role as any)?.name || 'User',
+        linkedStaffId: (user as any).linkedStaffId || null,
         permissions,
         twoFactorVerified: true,
       },

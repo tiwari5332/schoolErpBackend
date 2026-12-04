@@ -4,6 +4,7 @@ import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
 import { MailService } from '../../infra/mail/mail.service';
+import { assertLinkedStudentAccess, assertTenantId } from '../../common/tenant-guard.util';
 import {
   DocumentTemplateCreateDto,
   DocumentTemplateRecord,
@@ -1347,7 +1348,15 @@ export class DocumentsService {
   // EMAIL DOCUMENT (shared helper for all 4 doc types)
   // ----------------------------------------------------
 
-  private async resolveGuardianEmail(student: any): Promise<string | null> {
+  async assertStudentAccess(
+    tenantId: string,
+    actor: { userId?: string; roleKey?: string } | undefined,
+    studentId: string,
+  ) {
+    return assertLinkedStudentAccess(this.prisma, assertTenantId(tenantId), actor, studentId);
+  }
+
+  async resolveGuardianEmail(student: any): Promise<string | null> {
     const guardians = Array.isArray(student.guardians) ? (student.guardians as any[]) : [];
     for (const g of guardians) {
       if (g.email) return g.email;

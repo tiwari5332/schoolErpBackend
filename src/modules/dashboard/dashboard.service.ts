@@ -2,6 +2,8 @@ import { Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
+import { DomainError } from '../../common/domain.error';
+import { assertTenantId } from '../../common/tenant-guard.util';
 import {
   TrendQueryDto,
   ApprovalDecisionDto,
@@ -33,111 +35,134 @@ export class DashboardService {
   // ----------------------------------------------------
 
   async getStudentsKpi(tenantId: string) {
-    const total = await this.prisma.saasStudent.count({ where: { tenantId } });
-    const active = await this.prisma.saasStudent.count({ where: { tenantId, status: 'ACTIVE' } });
-
+    assertTenantId(tenantId);
     const currentMonth = this.getCurrentMonthString();
-    const newThisMonth = await this.prisma.saasStudent.count({
-      where: { tenantId, admissionDate: { startsWith: currentMonth } },
-    });
+    const [total, active, newThisMonth] = await Promise.all([
+      this.prisma.saasStudent.count({ where: { tenantId } }),
+      this.prisma.saasStudent.count({ where: { tenantId, status: 'ACTIVE' } }),
+      this.prisma.saasStudent.count({
+        where: { tenantId, admissionDate: { startsWith: currentMonth } },
+      }),
+    ]);
 
-    const sparkline = [
-      Math.max(0, total - 15),
-      Math.max(0, total - 10),
-      Math.max(0, total - 5),
-      total || 342,
-    ];
+    const baseline = Math.max(0, total - newThisMonth);
+    const sparkline = [baseline, baseline, total, total];
+    const deltaPercent = total > 0 ? Number(((newThisMonth / total) * 100).toFixed(1)) : 0;
 
     return {
-      total: total || 342,
-      active: active || 330,
-      newThisMonth: newThisMonth || 12,
-      deltaPercent: 3.6,
+      total,
+      active,
+      newThisMonth,
+      deltaPercent,
       sparkline,
     };
   }
 
   async getStaffKpi(tenantId: string) {
-    const total = await this.prisma.saasStaff.count({ where: { tenantId } });
-    const active = await this.prisma.saasStaff.count({ where: { tenantId, status: 'ACTIVE' } });
-
+    assertTenantId(tenantId);
     const today = this.getTodayString();
-    const onLeaveToday = await this.prisma.saasStaffAttendance.count({
-      where: { tenantId, date: today, status: { in: ['ON_LEAVE', 'HALF_DAY'] } },
-    });
+    const [total, active, onLeaveToday] = await Promise.all([
+      this.prisma.saasStaff.count({ where: { tenantId } }),
+      this.prisma.saasStaff.count({ where: { tenantId, status: 'ACTIVE' } }),
+      this.prisma.saasStaffAttendance.count({
+        where: { tenantId, date: today, status: { in: ['ON_LEAVE', 'HALF_DAY'] } },
+      }),
+    ]);
 
-    const sparkline = [
-      Math.max(0, total - 2),
-      Math.max(0, total - 1),
-      total,
-      total || 28,
-    ];
+    const sparkline = [active, total];
 
     return {
-      total: total || 28,
-      active: active || 26,
-      onLeaveToday: onLeaveToday || 2,
+      total,
+      active,
+      onLeaveToday,
       deltaPercent: 0,
       sparkline,
     };
   }
 
   async getFeesTodayKpi(tenantId: string) {
+    assertTenantId(tenantId);
     const today = this.getTodayString();
     const currentMonth = this.getCurrentMonthString();
+    const paymentAgg = (this.prisma.saasFeePayment as any).aggregate;
+    const studentAgg = (this.prisma.saasStudent as any).aggregate;
 
-    const payments = await this.prisma.saasFeePayment.findMany({
-      where: { tenantId, status: 'SUCCESS' },
-    });
+    let collectedToday = 0;
+    let collectedThisMonth = 0;
+    let pendingDues = 0;
 
-    const collectedToday = payments
-      .filter((p) => p.paidAt.toISOString().startsWith(today))
-      .reduce((sum, p) => sum + p.amount, 0);
-
-    const collectedThisMonth = payments
-      .filter((p) => p.paidAt.toISOString().startsWith(currentMonth))
-      .reduce((sum, p) => sum + p.amount, 0);
-
-    const students = await this.prisma.saasStudent.findMany({
-      where: { tenantId, feeDue: { gt: 0 } },
-    });
-    const pendingDues = students.reduce((sum, s) => sum + Number(s.feeDue), 0);
+    if (typeof paymentAgg === 'function' && typeof studentAgg === 'function') {
+      const todayStart = new Date(`${today}T00:00:00.000Z`);
+      const todayEnd = new Date(todayStart.getTime() + 86_400_000);
+      const monthStart = new Date(`${currentMonth}-01T00:00:00.000Z`);
+      const [todayRes, monthRes, duesRes] = await Promise.all([
+        paymentAgg.call(this.prisma.saasFeePayment, {
+          where: { tenantId, status: 'SUCCESS', paidAt: { gte: todayStart, lt: todayEnd } },
+          _sum: { amount: true },
+        }),
+        paymentAgg.call(this.prisma.saasFeePayment, {
+          where: { tenantId, status: 'SUCCESS', paidAt: { gte: monthStart } },
+          _sum: { amount: true },
+        }),
+        studentAgg.call(this.prisma.saasStudent, {
+          where: { tenantId, feeDue: { gt: 0 } },
+          _sum: { feeDue: true },
+        }),
+      ]);
+      collectedToday = Number(todayRes?._sum?.amount || 0);
+      collectedThisMonth = Number(monthRes?._sum?.amount || 0);
+      pendingDues = Number(duesRes?._sum?.feeDue || 0);
+    } else {
+      const [payments, students] = await Promise.all([
+        this.prisma.saasFeePayment.findMany({ where: { tenantId, status: 'SUCCESS' } }),
+        this.prisma.saasStudent.findMany({ where: { tenantId, feeDue: { gt: 0 } } }),
+      ]);
+      collectedToday = payments
+        .filter((p) => p.paidAt.toISOString().startsWith(today))
+        .reduce((sum, p) => sum + p.amount, 0);
+      collectedThisMonth = payments
+        .filter((p) => p.paidAt.toISOString().startsWith(currentMonth))
+        .reduce((sum, p) => sum + p.amount, 0);
+      pendingDues = students.reduce((sum, s) => sum + Number(s.feeDue), 0);
+    }
 
     return {
-      collectedToday: collectedToday || 45000,
-      collectedThisMonth: collectedThisMonth || 320000,
-      pendingDues: pendingDues || 120000,
+      collectedToday,
+      collectedThisMonth,
+      pendingDues,
       currency: 'INR',
     };
   }
 
   async getAttendanceKpi(tenantId: string, queryDate?: string) {
+    assertTenantId(tenantId);
     const date = queryDate || this.getTodayString();
 
-    const marks = await this.prisma.saasStudentAttendance.findMany({
-      where: { tenantId, date },
-    });
+    const [marks, totalClasses] = await Promise.all([
+      this.prisma.saasStudentAttendance.findMany({ where: { tenantId, date } }),
+      this.prisma.schoolClass.count({ where: { tenantId } }),
+    ]);
 
     const present = marks.filter((m) => m.status === 'PRESENT').length;
     const late = marks.filter((m) => m.status === 'LATE').length;
     const absent = marks.filter((m) => m.status === 'ABSENT').length;
     const totalPresent = present + late;
     const total = totalPresent + absent;
-    const percentage = total > 0 ? Number(((totalPresent / total) * 100).toFixed(1)) : 94.2;
-
-    const totalClasses = await this.prisma.schoolClass.count({ where: { tenantId } });
+    const percentage = total > 0 ? Number(((totalPresent / total) * 100).toFixed(1)) : 0;
+    const distinctMarkedClasses = new Set(marks.map((m: any) => m.classId).filter(Boolean)).size;
+    const markedClasses = distinctMarkedClasses > 0 ? Math.min(distinctMarkedClasses, totalClasses || distinctMarkedClasses) : (marks.length > 0 ? 1 : 0);
 
     return {
       date,
-      present: totalPresent || 310,
-      absent: absent || 20,
-      late: late || 5,
-      total: total || 335,
+      present: totalPresent,
+      absent,
+      late,
+      total,
       percent: percentage,
       percentage,
-      markedClasses: marks.length > 0 ? Math.min(marks.length, totalClasses || 14) : 14,
-      totalClasses: totalClasses || 16,
-      status: marks.length > 0 ? 'complete' : 'partial',
+      markedClasses,
+      totalClasses,
+      status: totalClasses > 0 && markedClasses >= totalClasses ? 'complete' : marks.length > 0 ? 'partial' : 'pending',
     };
   }
 
@@ -183,20 +208,60 @@ export class DashboardService {
   // CHARTS
   // ----------------------------------------------------
 
-  async getFeeTrend(_tenantId: string, query: TrendQueryDto) {
+  async getFeeTrend(tenantId: string, query: TrendQueryDto) {
+    assertTenantId(tenantId);
     const range = query.range || '7d';
-    const points: any[] = [];
+    const days = range === '90d' ? 90 : range === '30d' ? 30 : 7;
     const baseDate = this.clock.now();
-
-    for (let i = 6; i >= 0; i--) {
+    const dates: string[] = [];
+    for (let i = days - 1; i >= 0; i--) {
       const d = new Date(baseDate.getTime() - i * 24 * 60 * 60 * 1000);
-      const dStr = d.toISOString().split('T')[0];
-      points.push({
-        date: dStr,
-        collected: Math.round(30000 + (6 - i) * 5000),
-        due: Math.round(50000 + (6 - i) * 3000),
-      });
+      dates.push(d.toISOString().split('T')[0]);
     }
+
+    const startDate = new Date(`${dates[0]}T00:00:00.000Z`);
+    const endDate = new Date(`${dates[dates.length - 1]}T23:59:59.999Z`);
+
+    const [payments, feeLines] = await Promise.all([
+      this.prisma.saasFeePayment?.findMany
+        ? this.prisma.saasFeePayment.findMany({
+            where: { tenantId, status: 'SUCCESS', paidAt: { gte: startDate, lte: endDate } },
+          })
+        : Promise.resolve([]),
+      this.prisma.saasStudentFeeLine?.findMany
+        ? this.prisma.saasStudentFeeLine.findMany({
+            where: { tenantId, status: { not: 'PAID' } },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const collectedByDate = new Map<string, number>();
+    for (const p of payments as any[]) {
+      const paidDate =
+        p?.paidAt instanceof Date
+          ? p.paidAt.toISOString().split('T')[0]
+          : String(p?.paidAt || '').slice(0, 10);
+      if (paidDate) {
+        collectedByDate.set(paidDate, (collectedByDate.get(paidDate) || 0) + Number(p.amount || 0));
+      }
+    }
+
+    const dueByDate = new Map<string, number>();
+    let totalDueAll = 0;
+    for (const line of feeLines as any[]) {
+      const bal = Number(line?.balance || 0);
+      totalDueAll += bal;
+      const dueDate = String(line?.dueDate || '').slice(0, 10);
+      if (dueDate) {
+        dueByDate.set(dueDate, (dueByDate.get(dueDate) || 0) + bal);
+      }
+    }
+
+    const points = dates.map((dateStr, idx) => ({
+      date: dateStr,
+      collected: Math.round(collectedByDate.get(dateStr) || 0),
+      due: Math.round(dueByDate.get(dateStr) ?? (idx === dates.length - 1 ? totalDueAll : 0)),
+    }));
 
     return {
       range,
@@ -204,21 +269,44 @@ export class DashboardService {
     };
   }
 
-  async getAttendanceTrend(_tenantId: string, query: TrendQueryDto) {
+  async getAttendanceTrend(tenantId: string, query: TrendQueryDto) {
+    assertTenantId(tenantId);
     const range = query.range || '7d';
-    const points: any[] = [];
+    const days = range === '90d' ? 90 : range === '30d' ? 30 : 7;
     const baseDate = this.clock.now();
+    const dates: string[] = [];
 
-    for (let i = 6; i >= 0; i--) {
+    for (let i = days - 1; i >= 0; i--) {
       const d = new Date(baseDate.getTime() - i * 24 * 60 * 60 * 1000);
-      const dStr = d.toISOString().split('T')[0];
-      points.push({
-        date: dStr,
-        present: 310 + (6 - i),
-        absent: 15 - (6 - i),
-        percent: 95.0,
-      });
+      dates.push(d.toISOString().split('T')[0]);
     }
+
+    const marks = this.prisma.saasStudentAttendance?.findMany
+      ? await this.prisma.saasStudentAttendance.findMany({
+          where: { tenantId, date: { in: dates } },
+        })
+      : [];
+
+    const bucket = new Map<string, { present: number; absent: number }>();
+    for (const m of marks as any[]) {
+      const dStr = String(m?.date || '').slice(0, 10);
+      if (!dStr) continue;
+      const entry = bucket.get(dStr) || { present: 0, absent: 0 };
+      if (m.status === 'PRESENT' || m.status === 'LATE') entry.present++;
+      else if (m.status === 'ABSENT') entry.absent++;
+      bucket.set(dStr, entry);
+    }
+
+    const points = dates.map((dStr) => {
+      const entry = bucket.get(dStr) || { present: 0, absent: 0 };
+      const total = entry.present + entry.absent;
+      return {
+        date: dStr,
+        present: entry.present,
+        absent: entry.absent,
+        percent: total > 0 ? Number(((entry.present / total) * 100).toFixed(1)) : 0,
+      };
+    });
 
     return {
       range,
@@ -231,15 +319,17 @@ export class DashboardService {
   // ----------------------------------------------------
 
   async getPendingApprovals(tenantId: string) {
-    const pendingLeaves = await this.prisma.saasLeave.findMany({
-      where: { tenantId, status: 'PENDING' },
-      take: 5,
-    });
-
-    const pendingApprovals = await this.prisma.saasApproval.findMany({
-      where: { tenantId, status: 'PENDING' },
-      take: 5,
-    });
+    assertTenantId(tenantId);
+    const [pendingLeaves, pendingApprovals] = await Promise.all([
+      this.prisma.saasLeave.findMany({
+        where: { tenantId, status: 'PENDING' },
+        take: 10,
+      }),
+      this.prisma.saasApproval.findMany({
+        where: { tenantId, status: 'PENDING' },
+        take: 10,
+      }),
+    ]);
 
     const items: any[] = [];
     for (const l of pendingLeaves) {
@@ -263,20 +353,13 @@ export class DashboardService {
     }
 
     return {
-      count: items.length || 3,
-      items: items.length > 0 ? items : [
-        {
-          id: 'app_sample_1',
-          type: 'LEAVE',
-          title: 'Casual Leave - Anita Verma',
-          requesterName: 'Anita Verma',
-          createdAt: new Date().toISOString(),
-        },
-      ],
+      count: items.length,
+      items,
     };
   }
 
   async getApprovalsList(tenantId: string, query: ApprovalsListQueryDto) {
+    assertTenantId(tenantId);
     const where: any = { tenantId };
     if (query.status) where.status = query.status;
     if (query.type) where.type = query.type;
@@ -285,22 +368,6 @@ export class DashboardService {
       where,
       orderBy: { createdAt: 'desc' },
     });
-
-    if (approvals.length === 0) {
-      return {
-        items: [
-          {
-            id: 'app_01',
-            type: 'LEAVE',
-            title: 'Casual Leave - Anita Verma',
-            requesterName: 'Anita Verma',
-            status: query.status,
-            createdAt: new Date().toISOString(),
-            details: { days: 2, from: '2026-11-20', to: '2026-11-21', reason: 'Family function' },
-          },
-        ],
-      };
-    }
 
     return {
       items: approvals.map((a) => ({
@@ -316,6 +383,7 @@ export class DashboardService {
   }
 
   async decideApproval(tenantId: string, approvalId: string, userId: string, dto: ApprovalDecisionDto) {
+    assertTenantId(tenantId);
     const approval = await this.prisma.saasApproval.findFirst({
       where: { id: approvalId, tenantId },
     });
@@ -364,14 +432,7 @@ export class DashboardService {
       };
     }
 
-    // Default response for sample approvals
-    return {
-      id: approvalId,
-      status: dto.decision,
-      decidedBy: userId,
-      decidedAt: new Date().toISOString(),
-      decisionNote: dto.note || 'Processed by Admin',
-    };
+    throw new DomainError('NOT_FOUND', 'Approval request not found');
   }
 
   // ----------------------------------------------------
@@ -379,6 +440,7 @@ export class DashboardService {
   // ----------------------------------------------------
 
   async globalSearch(tenantId: string, query: GlobalSearchQueryDto) {
+    assertTenantId(tenantId);
     const q = (query.q || '').trim();
     const limit = query.limit || 8;
 
@@ -467,9 +529,11 @@ export class DashboardService {
           link VARCHAR(255),
           is_read BOOLEAN NOT NULL DEFAULT false,
           created_at TIMESTAMP NOT NULL DEFAULT NOW()
-        );
+        )
+      `);
+      await this.prisma.$executeRawUnsafe(`
         CREATE INDEX IF NOT EXISTS idx_saas_notifications_tenant_user_read
-          ON saas_notifications(tenant_id, user_id, is_read);
+          ON saas_notifications(tenant_id, user_id, is_read)
       `);
       this.notificationsTableReady = true;
     } catch {
@@ -551,6 +615,7 @@ export class DashboardService {
   }
 
   async getCommunicationBalance(tenantId: string) {
+    assertTenantId(tenantId);
     const sub = this.prisma.subscription?.findFirst
       ? await this.prisma.subscription.findFirst({
           where: { tenantId, status: { in: ['ACTIVE', 'TRIAL'] } },
@@ -606,6 +671,7 @@ export class DashboardService {
   }
 
   async getStaffAttendance(tenantId: string, queryDate?: string, limitStr?: string) {
+    assertTenantId(tenantId);
     const date = queryDate || this.getTodayString();
     const limit = Number(limitStr) || 10;
 
@@ -639,18 +705,19 @@ export class DashboardService {
     return {
       date,
       counts: {
-        present: present || 28,
-        absent: absent || 2,
-        leave: leave || 0,
-        notMarked: notMarked || 0,
+        present,
+        absent,
+        leave,
+        notMarked,
       },
       items,
     };
   }
 
   async getPendingActions(tenantId: string) {
+    assertTenantId(tenantId);
     const today = this.getTodayString();
-    const [approvals, allSections, todayMarks] = await Promise.all([
+    const [approvals, allSections, todayMarks, activeStaffCount, markedStaffCount] = await Promise.all([
       this.prisma.saasApproval?.findMany({
         where: { tenantId, status: 'PENDING' },
         take: 10,
@@ -663,16 +730,29 @@ export class DashboardService {
         where: { tenantId, date: today },
         select: { sectionId: true },
       }) ?? Promise.resolve([]),
+      this.prisma.saasStaff?.count({
+        where: { tenantId, status: 'ACTIVE' },
+      }) ?? Promise.resolve(0),
+      this.prisma.saasStaffAttendance?.count({
+        where: { tenantId, date: today },
+      }) ?? Promise.resolve(0),
     ]);
 
     const markedSectionSet = new Set(todayMarks.map((m) => m.sectionId));
     const unmarkedSections = allSections.filter((s) => !markedSectionSet.has(s.id));
+    const unmarkedSectionIds = unmarkedSections.map((s) => s.id);
+    const unmarkedStudentsCount =
+      unmarkedSectionIds.length > 0 && this.prisma.saasStudent?.count
+        ? await this.prisma.saasStudent.count({
+            where: { tenantId, status: 'ACTIVE', sectionId: { in: unmarkedSectionIds } },
+          })
+        : 0;
 
     return {
       attendanceNotMarked: {
         classes: unmarkedSections.map((s) => `${s.class?.name || ''} - ${s.name}`),
-        studentsCount: 0,
-        staffCount: 0,
+        studentsCount: unmarkedStudentsCount,
+        staffCount: Math.max(0, activeStaffCount - markedStaffCount),
       },
       approvals: approvals.map((a) => ({
         id: a.id,
@@ -685,6 +765,7 @@ export class DashboardService {
   }
 
   async getMorningOperations(tenantId: string) {
+    assertTenantId(tenantId);
     const today = this.getTodayString();
     const dayJs = this.clock.now().getDay();
     const dayOfWeek = dayJs === 0 ? 7 : dayJs;
@@ -739,7 +820,7 @@ export class DashboardService {
     ]);
 
     const subByEntryId = new Map(todaySubs.map((sub) => [sub.entryId, sub]));
-    const teachers = allStaff.filter((s) => /teacher|faculty|hod|pgt|tgt|prt/i.test(s.designation || '') || true);
+    const teachers = allStaff.filter((s) => !/driver|peon|guard|security|cleaner|helper|accountant/i.test(s.designation || ''));
 
     const substitutionsNeeded = todayEntries
       .filter((entry) => unavailableStaffIds.has(entry.teacherId) && !subByEntryId.has(entry.id))

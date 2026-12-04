@@ -12,6 +12,7 @@ import {
 import { DashboardService } from './dashboard.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { RequirePermission } from '../../common/decorators/permissions.decorator';
 import {
   TrendQuerySchema,
   ApprovalDecisionSchema,
@@ -47,6 +48,7 @@ export class DashboardController {
     return this.dashboardService.getStudentsKpi(user.tenantId);
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/dashboard/kpis/students')
   async getStudentsKpiPluralAlias(@CurrentUser() user: CurrentUserPayload) {
     return this.dashboardService.getStudentsKpi(user.tenantId);
@@ -57,6 +59,7 @@ export class DashboardController {
     return this.dashboardService.getStaffKpi(user.tenantId);
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/dashboard/kpis/staff')
   async getStaffKpiPluralAlias(@CurrentUser() user: CurrentUserPayload) {
     return this.dashboardService.getStaffKpi(user.tenantId);
@@ -67,6 +70,7 @@ export class DashboardController {
     return this.dashboardService.getFeesTodayKpi(user.tenantId);
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/dashboard/kpis/fees-today')
   async getFeesTodayKpiPluralAlias(@CurrentUser() user: CurrentUserPayload) {
     return this.dashboardService.getFeesTodayKpi(user.tenantId);
@@ -80,6 +84,7 @@ export class DashboardController {
     return this.dashboardService.getAttendanceKpi(user.tenantId, date);
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/dashboard/kpis/attendance')
   async getAttendanceKpiPluralAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -88,6 +93,7 @@ export class DashboardController {
     return this.dashboardService.getAttendanceKpi(user.tenantId, date);
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/dashboard/attendance')
   async getAttendanceKpiShortAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -96,11 +102,13 @@ export class DashboardController {
     return this.dashboardService.getAttendanceKpi(user.tenantId, date);
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/dashboard/communication-balance')
   async getCommunicationBalance(@CurrentUser() user: CurrentUserPayload) {
     return this.dashboardService.getCommunicationBalance(user.tenantId);
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/dashboard/staff-attendance')
   async getStaffAttendance(
     @CurrentUser() user: CurrentUserPayload,
@@ -110,11 +118,13 @@ export class DashboardController {
     return this.dashboardService.getStaffAttendance(user.tenantId, date, limit);
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/dashboard/pending-actions')
   async getPendingActions(@CurrentUser() user: CurrentUserPayload) {
     return this.dashboardService.getPendingActions(user.tenantId);
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/dashboard/summary')
   async getDashboardSummary(@CurrentUser() user: CurrentUserPayload) {
     const [students, staff, fees, attendance] = await Promise.all([
@@ -132,6 +142,7 @@ export class DashboardController {
     return this.dashboardService.getQuickActions(user.tenantId, user.roleKey || 'SUPER_ADMIN');
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/me/quick-actions')
   async getMeQuickActions(@CurrentUser() user: CurrentUserPayload) {
     return this.dashboardService.getQuickActions(user.tenantId, user.roleKey || 'SUPER_ADMIN');
@@ -146,6 +157,16 @@ export class DashboardController {
     const queryDto = validate<TrendQueryDto>(TrendQuerySchema, query);
     return this.dashboardService.getFeeTrend(user.tenantId, queryDto);
   }
+
+  // @RequirePermission('dashboard.view')
+  // @Get('/dashboard/fee-trend')
+  // async getFeeTrendAlias(
+  //   @CurrentUser() user: CurrentUserPayload,
+  //   @Query() query: unknown,
+  // ) {
+  //   const queryDto = validate<TrendQueryDto>(TrendQuerySchema, query);
+  //   return this.dashboardService.getFeeTrend(user.tenantId, queryDto);
+  // }
 
   @Endpoint('DASH_ATTENDANCE_TREND')
   @Get('/dashboard/charts/attendance-trend')
@@ -163,6 +184,7 @@ export class DashboardController {
     return this.dashboardService.getPendingApprovals(user.tenantId);
   }
 
+  @RequirePermission('dashboard.view')
   @Get('/dashboard/morning-operations')
   async getMorningOperations(@CurrentUser() user: CurrentUserPayload) {
     return this.dashboardService.getMorningOperations(user.tenantId);

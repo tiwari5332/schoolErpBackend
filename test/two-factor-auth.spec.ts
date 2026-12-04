@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { describe, it, expect, beforeEach } from 'vitest';
 import argon2 from 'argon2';
-import { generateSync } from 'otplib';
+import { generateSync } from '../src/common/totp';
 import { AuthService } from '../src/modules/auth/auth.service';
 import { TokenService } from '../src/modules/auth/token.service';
 import { TwoFactorService } from '../src/modules/auth/two-factor.service';
@@ -43,6 +43,18 @@ function createMockDb() {
       }
       if (v && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date)) {
         if ('gt' in v && !(row[k] > (v as any).gt)) return false;
+        if ('equals' in v) {
+          const target = String((v as any).equals);
+          const actual = String(row[k] ?? '');
+          if ((v as any).mode === 'insensitive') {
+            if (actual.toLowerCase() !== target.toLowerCase()) return false;
+          } else if (actual !== target) {
+            return false;
+          }
+        }
+        if ('in' in v && Array.isArray((v as any).in)) {
+          if (!(v as any).in.includes(row[k])) return false;
+        }
         continue;
       }
       if (row[k] !== v) return false;
@@ -79,6 +91,15 @@ function createMockDb() {
           ...(include?.role ? { role: roles.find((r) => r.id === u.roleId) } : {}),
           ...(include?.tenant ? { tenant: tenants.find((t) => t.id === u.tenantId) || null } : {}),
         };
+      },
+      findMany: async ({ where, include }: any) => {
+        return users
+          .filter((x) => matchWhere(x, where))
+          .map((u) => ({
+            ...u,
+            ...(include?.role ? { role: roles.find((r) => r.id === u.roleId) } : {}),
+            ...(include?.tenant ? { tenant: tenants.find((t) => t.id === u.tenantId) || null } : {}),
+          }));
       },
       update: async ({ where, data }: any) => {
         const idx = users.findIndex((x) => x.id === where.id);

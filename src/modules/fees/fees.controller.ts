@@ -13,6 +13,7 @@ import {
 import { FeesService } from './fees.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { RequirePermission, RequireRole } from '../../common/decorators/permissions.decorator';
 import {
   FeeCategoryCreateSchema,
   FeeCategoryUpdateSchema,
@@ -93,6 +94,7 @@ export class FeesController {
     return this.feesService.createCategory(user.tenantId, dto);
   }
 
+  @RequirePermission('fees.manage')
   @Put('/fees/categories/:categoryId')
   async updateCategory(
     @CurrentUser() user: CurrentUserPayload,
@@ -104,6 +106,7 @@ export class FeesController {
     return this.feesService.updateCategory(user.tenantId, categoryId, dto);
   }
 
+  @RequirePermission('fees.manage')
   @Delete('/fees/categories/:categoryId')
   async deleteCategory(
     @CurrentUser() user: CurrentUserPayload,
@@ -146,6 +149,7 @@ export class FeesController {
     return this.feesService.updateStructure(user.tenantId, structureId, dto);
   }
 
+  @RequirePermission('fees.manage')
   @Delete('/fees/structures/:structureId')
   async deleteStructure(
     @CurrentUser() user: CurrentUserPayload,
@@ -155,6 +159,8 @@ export class FeesController {
     return this.feesService.deleteStructure(user.tenantId, structureId);
   }
 
+  @RequirePermission('fees.view')
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'ACCOUNTANT')
   @Get('/fees/students/:studentId/template')
   async getStudentFeeTemplate(
     @CurrentUser() user: CurrentUserPayload,
@@ -163,6 +169,7 @@ export class FeesController {
     return this.feesService.getStudentFeeTemplate(user.tenantId, studentId);
   }
 
+  @RequirePermission('fees.manage')
   @Put('/fees/students/:studentId/template')
   async assignStudentFeeTemplate(
     @CurrentUser() user: CurrentUserPayload,
@@ -174,6 +181,7 @@ export class FeesController {
     return this.feesService.assignStudentFeeTemplate(user.tenantId, user.userId, studentId, dto);
   }
 
+  @RequirePermission('fees.manage')
   @Post('/fees/students/:studentId/generate-from-template')
   @HttpCode(HttpStatus.CREATED)
   async generateStudentFeesFromTemplate(
@@ -203,6 +211,7 @@ export class FeesController {
     @CurrentUser() user: CurrentUserPayload,
     @Param('studentId') studentId: string,
   ) {
+    await this.feesService.assertStudentAccess(user.tenantId, user, studentId);
     return this.feesService.getStudentLedger(user.tenantId, studentId);
   }
 
@@ -233,7 +242,7 @@ export class FeesController {
     @CurrentUser() user: CurrentUserPayload,
     @Param('paymentId') paymentId: string,
   ) {
-    return this.feesService.getReceipt(user.tenantId, paymentId);
+    return this.feesService.getReceipt(user.tenantId, paymentId, user);
   }
 
   @Endpoint('FEE_PAYMENT_REFUND')
@@ -294,6 +303,7 @@ export class FeesController {
     @Body() body: unknown,
   ) {
     const dto = validate<FeeOnlineInitiateDto>(FeeOnlineInitiateSchema, body);
+    await this.feesService.assertStudentAccess(user.tenantId, user, dto.studentId);
     return this.feesService.initiateOnlinePayment(user.tenantId, dto);
   }
 
@@ -305,6 +315,7 @@ export class FeesController {
     @Body() body: unknown,
   ) {
     const dto = validate<FeeOnlineConfirmDto>(FeeOnlineConfirmSchema, body);
+    await this.feesService.assertStudentAccess(user.tenantId, user, dto.studentId);
     return this.feesService.confirmOnlinePayment(user.tenantId, user.userId, dto);
   }
 }

@@ -13,6 +13,7 @@ import {
 import { ExamsService } from './exams.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { RequirePermission } from '../../common/decorators/permissions.decorator';
 import {
   ExamsListQuerySchema,
   ExamCreateSchema,
@@ -168,6 +169,20 @@ export class ExamsController {
     @Param('examId') examId: string,
   ) {
     return this.examsService.publishExam(user.tenantId, examId, user.userId);
+  }
+
+  @RequirePermission('exams.marks.enter')
+  @Post('/exams/:examId/teacher-submit')
+  @HttpCode(HttpStatus.OK)
+  async teacherSaveAndPublish(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('examId') examId: string,
+    @Body() body: unknown,
+  ) {
+    const dto = validate<ExamMarksSaveDto>(ExamMarksSaveSchema, body);
+    const saved = await this.examsService.saveExamMarks(user.tenantId, examId, user.userId, dto);
+    const published = await this.examsService.publishExam(user.tenantId, examId, user.userId);
+    return { ...saved, ...published };
   }
 
   @Endpoint('EXAM_UNPUBLISH')

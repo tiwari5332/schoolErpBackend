@@ -13,6 +13,7 @@ import {
 import { TimetableService } from './timetable.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { RequirePermission } from '../../common/decorators/permissions.decorator';
 import {
   PeriodsPutSchema,
   TimetableByClassQuerySchema,
@@ -80,6 +81,20 @@ export class TimetableController {
   ) {
     const queryDto = validate<TimetableByTeacherQueryDto>(TimetableByTeacherQuerySchema, query);
     return this.timetableService.getTimetableByTeacher(user.tenantId, user.userId, queryDto);
+  }
+
+  @RequirePermission('timetable.view')
+  @Get('/timetable/teacher/:teacherId')
+  async getTimetableByTeacherParam(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('teacherId') teacherId: string,
+    @Query() query: unknown,
+  ) {
+    const queryDto = validate<TimetableByTeacherQueryDto>(TimetableByTeacherQuerySchema, query || {});
+    return this.timetableService.getTimetableByTeacher(user.tenantId, user.userId, {
+      ...queryDto,
+      staffId: teacherId === 'me' ? undefined : teacherId,
+    });
   }
 
   @Endpoint('TIMETABLE_ENTRY_UPSERT')

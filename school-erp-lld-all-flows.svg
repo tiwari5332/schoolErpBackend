@@ -1,0 +1,362 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2400 1780" width="2400" height="1780">
+<defs>
+  <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0%" stop-color="#070b14"/>
+    <stop offset="100%" stop-color="#0f172a"/>
+  </linearGradient>
+  <marker id="arrow-blue" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#38bdf8"/></marker>
+  <marker id="arrow-green" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#34d399"/></marker>
+  <marker id="arrow-purple" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#c084fc"/></marker>
+  <marker id="arrow-amber" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#fbbf24"/></marker>
+  <marker id="arrow-rose" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#fb7185"/></marker>
+  <marker id="arrow-cyan" markerWidth="8" markerHeight="8" refX="7" refY="3" orient="auto"><path d="M0,0 L0,6 L8,3 z" fill="#22d3ee"/></marker>
+</defs>
+<rect width="2400" height="1780" fill="url(#bgGrad)"/>
+<rect x="40" y="24" width="2320" height="86" rx="12" fill="#0b1324" stroke="#1e3a8a" stroke-width="2"/>
+<text x="70" y="62" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="24" font-weight="bold" fill="#ffffff" text-anchor="start">EduTrio School ERP — Backend Low-Level Design (LLD) &amp; All End-to-End Flows</text>
+<text x="70" y="90" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="13" font-weight="normal" fill="#93c5fd" text-anchor="start">NestJS 10 + Fastify v4  •  175+ Contract Endpoints  •  PostgreSQL 16 (Prisma)  •  Redis 7  •  BullMQ  •  Argon2id + JWT + Optional TOTP 2FA  •  SMTP MailService</text>
+<rect x="1680" y="44" width="120" height="24" rx="6" fill="#7c3aed" stroke="#7c3aed" stroke-width="0"/><text x="1740" y="60" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">Auth &amp; 2FA Flow</text>
+<rect x="1812" y="44" width="130" height="24" rx="6" fill="#0284c7" stroke="#0284c7" stroke-width="0"/><text x="1877" y="60" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">Onboarding &amp; Mail</text>
+<rect x="1954" y="44" width="130" height="24" rx="6" fill="#059669" stroke="#059669" stroke-width="0"/><text x="2019" y="60" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">Academic &amp; Staff</text>
+<rect x="2096" y="44" width="120" height="24" rx="6" fill="#e11d48" stroke="#e11d48" stroke-width="0"/><text x="2156" y="60" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">Fees &amp; Exams</text>
+<rect x="2228" y="44" width="110" height="24" rx="6" fill="#d97706" stroke="#d97706" stroke-width="0"/><text x="2283" y="60" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">Infra / DB</text>
+<text x="50" y="145" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#38bdf8" text-anchor="start">1. CLIENTS &amp; GLOBAL HTTP SECURITY PIPELINE (/api/v1)</text>
+<rect x="50" y="162" width="260" height="74" rx="8" fill="#111827" stroke="#1d4ed8" stroke-width="1.8"/>
+<text x="180" y="192" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="middle">Admin Portal</text>
+<text x="180" y="214" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="normal" fill="#cbd5e1" text-anchor="middle">React SPA • Tenant Selector (id+name)</text>
+<line x1="180" y1="236" x2="180" y2="266" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+<rect x="335" y="162" width="260" height="74" rx="8" fill="#111827" stroke="#059669" stroke-width="1.8"/>
+<text x="465" y="192" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="middle">Teacher Portal</text>
+<text x="465" y="214" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="normal" fill="#cbd5e1" text-anchor="middle">Email/Phone Login (No tenantId)</text>
+<line x1="465" y1="236" x2="465" y2="266" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+<rect x="620" y="162" width="260" height="74" rx="8" fill="#111827" stroke="#d97706" stroke-width="1.8"/>
+<text x="750" y="192" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="middle">Parent / Student Portal</text>
+<text x="750" y="214" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="normal" fill="#cbd5e1" text-anchor="middle">Email/Phone Login (No tenantId)</text>
+<line x1="750" y1="236" x2="750" y2="266" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+<rect x="905" y="162" width="260" height="74" rx="8" fill="#111827" stroke="#7c3aed" stroke-width="1.8"/>
+<text x="1035" y="192" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="middle">Platform Owner</text>
+<text x="1035" y="214" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="normal" fill="#cbd5e1" text-anchor="middle">Cross-Tenant SaaS Control</text>
+<line x1="1035" y1="236" x2="1035" y2="266" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+<rect x="50" y="266" width="2300" height="96" rx="10" fill="#0b1324" stroke="#38bdf8" stroke-width="1.8"/>
+<text x="70" y="290" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="13" font-weight="bold" fill="#38bdf8" text-anchor="start">Fastify + NestJS Global Middleware &amp; Guard Pipeline (src/server.ts + src/app.module.ts)</text>
+<rect x="70" y="304" width="296" height="44" rx="6" fill="#1e293b" stroke="#38bdf8" stroke-width="1.3"/>
+<text x="80" y="322" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="bold" fill="#ffffff" text-anchor="start">1. Fastify Adapter</text>
+<text x="80" y="338" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="normal" fill="#94a3b8" text-anchor="start">CORS + Helmet + RateLimit (100/m)</text>
+<line x1="366" y1="326" x2="390" y2="326" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+<rect x="390" y="304" width="296" height="44" rx="6" fill="#1e293b" stroke="#c084fc" stroke-width="1.3"/>
+<text x="400" y="322" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="bold" fill="#ffffff" text-anchor="start">2. AuthGuard</text>
+<text x="400" y="338" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="normal" fill="#94a3b8" text-anchor="start">JWT HS256 / @Public() bypass</text>
+<line x1="686" y1="326" x2="710" y2="326" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+<rect x="710" y="304" width="296" height="44" rx="6" fill="#1e293b" stroke="#818cf8" stroke-width="1.3"/>
+<text x="720" y="322" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="bold" fill="#ffffff" text-anchor="start">3. PermissionsGuard</text>
+<text x="720" y="338" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="normal" fill="#94a3b8" text-anchor="start">RBAC @RequirePermission()</text>
+<line x1="1006" y1="326" x2="1030" y2="326" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+<rect x="1030" y="304" width="296" height="44" rx="6" fill="#1e293b" stroke="#34d399" stroke-width="1.3"/>
+<text x="1040" y="322" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="bold" fill="#ffffff" text-anchor="start">4. SubscriptionGuard</text>
+<text x="1040" y="338" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="normal" fill="#94a3b8" text-anchor="start">Plan status &amp; quotas check</text>
+<line x1="1326" y1="326" x2="1350" y2="326" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+<rect x="1350" y="304" width="296" height="44" rx="6" fill="#1e293b" stroke="#fbbf24" stroke-width="1.3"/>
+<text x="1360" y="322" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="bold" fill="#ffffff" text-anchor="start">5. SessionLockGuard</text>
+<text x="1360" y="338" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="normal" fill="#94a3b8" text-anchor="start">Prevent edits on locked sessions</text>
+<line x1="1646" y1="326" x2="1670" y2="326" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+<rect x="1670" y="304" width="296" height="44" rx="6" fill="#1e293b" stroke="#22d3ee" stroke-width="1.3"/>
+<text x="1680" y="322" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="bold" fill="#ffffff" text-anchor="start">6. Zod Validation</text>
+<text x="1680" y="338" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="normal" fill="#94a3b8" text-anchor="start">Contract DTOs + EnvelopeInterceptor</text>
+<line x1="1966" y1="326" x2="1990" y2="326" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+<rect x="1990" y="304" width="296" height="44" rx="6" fill="#1e293b" stroke="#fb7185" stroke-width="1.3"/>
+<text x="2000" y="322" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="bold" fill="#ffffff" text-anchor="start">7. GlobalExceptionFilter</text>
+<text x="2000" y="338" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="normal" fill="#94a3b8" text-anchor="start">Unified {success:false, error}</text>
+<text x="50" y="398" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#38bdf8" text-anchor="start">2. END-TO-END DOMAIN FLOWS &amp; MODULE ARCHITECTURE</text>
+<rect x="50" y="415" width="540" height="290" rx="10" fill="#111827" stroke="#38bdf8" stroke-width="1.8"/>
+<path d="M 60 415 L 580 415 Q 590 415 590 425 L 590 457 L 50 457 L 50 425 Q 50 415 60 415 Z" fill="#0284c7"/>
+<text x="64" y="435" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">FLOW 1: School Self-Onboarding &amp; Subscription</text>
+<text x="64" y="451" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">OnboardingController -&gt; OnboardingService + SubscriptionService</text>
+<rect x="62" y="465" width="54" height="17" rx="6" fill="#0284c7" stroke="#0284c7" stroke-width="0"/><text x="89" y="477.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">GET</text>
+<text x="124" y="477" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">/public/plans -&gt; Active SaaS plans catalog</text>
+<rect x="62" y="486" width="54" height="17" rx="6" fill="#0284c7" stroke="#0284c7" stroke-width="0"/><text x="89" y="498.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">POST</text>
+<text x="124" y="498" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">/public/schools/register -&gt; Atomic 30s $transaction:</text>
+<text x="64" y="519" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">•   1) Create Tenant (slug, board, TRIAL) + default 8 TenantRoles (createMany)</text>
+<text x="64" y="540" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">•   2) Create SUPER_ADMIN User (Argon2id) + Subscription (TRIAL)</text>
+<text x="64" y="561" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">•   3) Seed SaasAcademicSession, FeeCategories &amp; Bell Periods</text>
+<rect x="62" y="570" width="54" height="17" rx="6" fill="#0284c7" stroke="#0284c7" stroke-width="0"/><text x="89" y="582.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">MAIL</text>
+<text x="124" y="582" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">sendOnboardingWelcomeEmail() -&gt; Branded HTML + Login URL</text>
+<rect x="62" y="591" width="54" height="17" rx="6" fill="#0284c7" stroke="#0284c7" stroke-width="0"/><text x="89" y="603.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">BILL</text>
+<text x="124" y="603" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">/subscription/checkout -&gt; confirm -&gt; change-plan -&gt; invoices</text>
+<rect x="62" y="612" width="54" height="17" rx="6" fill="#0284c7" stroke="#0284c7" stroke-width="0"/><text x="89" y="624.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">PLAT</text>
+<text x="124" y="624" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">/platform/metrics, /platform/tenants/:id/status, /platform/plans</text>
+<rect x="620" y="415" width="580" height="290" rx="10" fill="#111827" stroke="#c084fc" stroke-width="1.8"/>
+<path d="M 630 415 L 1190 415 Q 1200 415 1200 425 L 1200 457 L 620 457 L 620 425 Q 620 415 630 415 Z" fill="#7c3aed"/>
+<text x="634" y="435" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">FLOW 2: Auth, Optional 2FA &amp; Password Reset</text>
+<text x="634" y="451" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">AuthController -&gt; AuthService + TwoFactorService + TokenService</text>
+<rect x="632" y="465" width="54" height="17" rx="6" fill="#7c3aed" stroke="#7c3aed" stroke-width="0"/><text x="659" y="477.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">TEN</text>
+<text x="694" y="477" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /auth/tenants?search= -&gt; Returns {id, name} for Admin dropdown</text>
+<rect x="632" y="486" width="54" height="17" rx="6" fill="#7c3aed" stroke="#7c3aed" stroke-width="0"/><text x="659" y="498.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">ADMIN</text>
+<text x="694" y="498" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /auth/login (tenantId verified) -&gt; Argon2id -&gt; JWT + RefreshToken</text>
+<rect x="632" y="507" width="54" height="17" rx="6" fill="#7c3aed" stroke="#7c3aed" stroke-width="0"/><text x="659" y="519.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">PORTAL</text>
+<text x="694" y="519" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /auth/teacher/login &amp; /parent/login -&gt; No tenantId required</text>
+<rect x="632" y="528" width="54" height="17" rx="6" fill="#7c3aed" stroke="#7c3aed" stroke-width="0"/><text x="659" y="540.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">2FA</text>
+<text x="694" y="540" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">Optional for ALL (incl. Admin): /auth/2fa/status, enroll, disable, reset</text>
+<rect x="632" y="549" width="54" height="17" rx="6" fill="#7c3aed" stroke="#7c3aed" stroke-width="0"/><text x="659" y="561.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">OTP</text>
+<text x="694" y="561" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">If 2FA enabled: login returns challengeToken -&gt; verify-otp / recovery</text>
+<rect x="632" y="570" width="54" height="17" rx="6" fill="#7c3aed" stroke="#7c3aed" stroke-width="0"/><text x="659" y="582.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">RESET</text>
+<text x="694" y="582" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /auth/forgot-password -&gt; SHA-256 OTP -&gt; MailService SMTP</text>
+<rect x="632" y="591" width="54" height="17" rx="6" fill="#7c3aed" stroke="#7c3aed" stroke-width="0"/><text x="659" y="603.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">ME</text>
+<text x="694" y="603" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /me &amp; /auth/me -&gt; User, Tenant, Permissions &amp; Active Session</text>
+<rect x="632" y="612" width="54" height="17" rx="6" fill="#7c3aed" stroke="#7c3aed" stroke-width="0"/><text x="659" y="624.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">RBAC</text>
+<text x="694" y="624" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">RolesController (/roles, /permissions) + UsersController (/users/invite)</text>
+<rect x="1230" y="415" width="550" height="290" rx="10" fill="#111827" stroke="#34d399" stroke-width="1.8"/>
+<path d="M 1240 415 L 1770 415 Q 1780 415 1780 425 L 1780 457 L 1230 457 L 1230 425 Q 1230 415 1240 415 Z" fill="#059669"/>
+<text x="1244" y="435" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">FLOW 3: Academic, Departments, Calendar &amp; Timetable</text>
+<text x="1244" y="451" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">AcademicController + CalendarController + TimetableController</text>
+<rect x="1242" y="465" width="54" height="17" rx="6" fill="#059669" stroke="#059669" stroke-width="0"/><text x="1269" y="477.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">SES</text>
+<text x="1304" y="477" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET/POST /academic/sessions &amp; /academic-sessions (+activate/lock/rollover)</text>
+<rect x="1242" y="486" width="54" height="17" rx="6" fill="#059669" stroke="#059669" stroke-width="0"/><text x="1269" y="498.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">CLS</text>
+<text x="1304" y="498" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET/POST/PUT/DELETE /academic/classes + ClassSection + Teacher map</text>
+<rect x="1242" y="507" width="54" height="17" rx="6" fill="#059669" stroke="#059669" stroke-width="0"/><text x="1269" y="519.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">DEP</text>
+<text x="1304" y="519" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET/POST/PUT/DELETE /academic/departments &amp; /departments (name, hodId)</text>
+<rect x="1242" y="528" width="54" height="17" rx="6" fill="#059669" stroke="#059669" stroke-width="0"/><text x="1269" y="540.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">SBJ</text>
+<text x="1304" y="540" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">/academic/subjects, /classes/:id/subjects, /academic/grade-scales</text>
+<rect x="1242" y="549" width="54" height="17" rx="6" fill="#059669" stroke="#059669" stroke-width="0"/><text x="1269" y="561.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">CAL</text>
+<text x="1304" y="561" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /calendar/events, /events/upcoming -&gt; Holidays &amp; Exam agenda</text>
+<rect x="1242" y="570" width="54" height="17" rx="6" fill="#059669" stroke="#059669" stroke-width="0"/><text x="1269" y="582.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">TTB</text>
+<text x="1304" y="582" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">PUT /timetable/periods &amp; /entries -&gt; Double-booking conflict check</text>
+<rect x="1242" y="591" width="54" height="17" rx="6" fill="#059669" stroke="#059669" stroke-width="0"/><text x="1269" y="603.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">SUB</text>
+<text x="1304" y="603" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /timetable/substitutions &amp; GET /timetable/free-teachers</text>
+<rect x="1242" y="612" width="54" height="17" rx="6" fill="#059669" stroke="#059669" stroke-width="0"/><text x="1269" y="624.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">INIT</text>
+<text x="1304" y="624" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">Auto-ensures extended tables &amp; schema compatibility on startup</text>
+<rect x="1810" y="415" width="540" height="290" rx="10" fill="#111827" stroke="#2dd4bf" stroke-width="1.8"/>
+<path d="M 1820 415 L 2340 415 Q 2350 415 2350 425 L 2350 457 L 1810 457 L 1810 425 Q 1810 415 1820 415 Z" fill="#0d9488"/>
+<text x="1824" y="435" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">FLOW 4: Staff &amp; Student Onboarding + Documents</text>
+<text x="1824" y="451" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">StaffController + StudentsController + DocumentsController</text>
+<rect x="1822" y="465" width="54" height="17" rx="6" fill="#0d9488" stroke="#0d9488" stroke-width="0"/><text x="1849" y="477.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">STF</text>
+<text x="1884" y="477" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /staff -&gt; IdGenerator(STF) + User(mustChangePassword:true)</text>
+<rect x="1822" y="486" width="54" height="17" rx="6" fill="#0d9488" stroke="#0d9488" stroke-width="0"/><text x="1849" y="498.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">MAIL</text>
+<text x="1884" y="498" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">sendPortalInvitationEmail() -&gt; Employee ID + Temp Password + Link</text>
+<rect x="1822" y="507" width="54" height="17" rx="6" fill="#0d9488" stroke="#0d9488" stroke-width="0"/><text x="1849" y="519.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">LEV</text>
+<text x="1884" y="519" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /leaves, /leaves/:id/decision -&gt; Email notification to staff</text>
+<rect x="1822" y="528" width="54" height="17" rx="6" fill="#0d9488" stroke="#0d9488" stroke-width="0"/><text x="1849" y="540.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">STU</text>
+<text x="1884" y="540" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET/POST/PUT/DELETE /students, /promotions, /transfer-certificate</text>
+<rect x="1822" y="549" width="54" height="17" rx="6" fill="#0d9488" stroke="#0d9488" stroke-width="0"/><text x="1849" y="561.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">AUTO</text>
+<text x="1884" y="561" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">StudentsService.onModuleInit -&gt; ensures leaves, enrollments, files tables</text>
+<rect x="1822" y="570" width="54" height="17" rx="6" fill="#0d9488" stroke="#0d9488" stroke-width="0"/><text x="1849" y="582.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">DOC</text>
+<text x="1884" y="582" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /documents/pdf/(fee-receipt|tc|report-card|id-card)/:studentId</text>
+<rect x="1822" y="591" width="54" height="17" rx="6" fill="#0d9488" stroke="#0d9488" stroke-width="0"/><text x="1849" y="603.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">SEND</text>
+<text x="1884" y="603" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /documents/email/.../:studentId -&gt; PDFKit buffer via MailService</text>
+<rect x="1822" y="612" width="54" height="17" rx="6" fill="#0d9488" stroke="#0d9488" stroke-width="0"/><text x="1849" y="624.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">CRON</text>
+<text x="1884" y="624" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">StaffService payroll &amp; leave accrual schedulers (node-cron)</text>
+<rect x="50" y="760" width="540" height="270" rx="10" fill="#111827" stroke="#22d3ee" stroke-width="1.8"/>
+<path d="M 60 760 L 580 760 Q 590 760 590 770 L 590 802 L 50 802 L 50 770 Q 50 760 60 760 Z" fill="#0891b2"/>
+<text x="64" y="780" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">FLOW 5: Attendance &amp; Examination Lifecycle</text>
+<text x="64" y="796" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">AttendanceController + ExamsController</text>
+<rect x="62" y="810" width="54" height="17" rx="6" fill="#0891b2" stroke="#0891b2" stroke-width="0"/><text x="89" y="822.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">ATT-S</text>
+<text x="124" y="822" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET/POST /attendance/students -&gt; Bulk mark + absent email alerts</text>
+<rect x="62" y="831" width="54" height="17" rx="6" fill="#0891b2" stroke="#0891b2" stroke-width="0"/><text x="89" y="843.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">ATT-M</text>
+<text x="124" y="843" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /attendance/students/summary &amp; /monthly register</text>
+<rect x="62" y="852" width="54" height="17" rx="6" fill="#0891b2" stroke="#0891b2" stroke-width="0"/><text x="89" y="864.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">ATT-T</text>
+<text x="124" y="864" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET/POST /attendance/staff &amp; /check-in (self check-in/out)</text>
+<rect x="62" y="873" width="54" height="17" rx="6" fill="#0891b2" stroke="#0891b2" stroke-width="0"/><text x="89" y="885.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">EXM</text>
+<text x="124" y="885" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">CRUD /exams -&gt; Schedules SaasExamPaper per class &amp; subject</text>
+<rect x="62" y="894" width="54" height="17" rx="6" fill="#0891b2" stroke="#0891b2" stroke-width="0"/><text x="89" y="906.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">MRK</text>
+<text x="124" y="906" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET/PUT /exams/:id/marks + CSV/Excel import + lock/unlock</text>
+<rect x="62" y="915" width="54" height="17" rx="6" fill="#0891b2" stroke="#0891b2" stroke-width="0"/><text x="89" y="927.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">PUB</text>
+<text x="124" y="927" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /exams/:id/publish -&gt; Rank computation &amp; grade scale eval</text>
+<rect x="62" y="936" width="54" height="17" rx="6" fill="#0891b2" stroke="#0891b2" stroke-width="0"/><text x="89" y="948.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">PDF</text>
+<text x="124" y="948" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /students/:id/report-card + bulk report/admit card PDFs</text>
+<rect x="620" y="760" width="580" height="270" rx="10" fill="#111827" stroke="#fb7185" stroke-width="1.8"/>
+<path d="M 630 760 L 1190 760 Q 1200 760 1200 770 L 1200 802 L 620 802 L 620 770 Q 620 760 630 760 Z" fill="#e11d48"/>
+<text x="634" y="780" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">FLOW 6: Fee Structures, Billing &amp; Online Payments</text>
+<text x="634" y="796" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">FeesController -&gt; FeesService (decimal.js financial arithmetic)</text>
+<rect x="632" y="810" width="54" height="17" rx="6" fill="#e11d48" stroke="#e11d48" stroke-width="0"/><text x="659" y="822.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">CAT</text>
+<text x="694" y="822" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET/POST /fees/categories &amp; /fees/structures (auto student lines)</text>
+<rect x="632" y="831" width="54" height="17" rx="6" fill="#e11d48" stroke="#e11d48" stroke-width="0"/><text x="659" y="843.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">ASN</text>
+<text x="694" y="843" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /fees/students/:id/assign &amp; GET /ledger</text>
+<rect x="632" y="852" width="54" height="17" rx="6" fill="#e11d48" stroke="#e11d48" stroke-width="0"/><text x="659" y="864.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">PAY</text>
+<text x="694" y="864" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /fees/payments -&gt; Idempotent collection + Receipt generation</text>
+<rect x="632" y="873" width="54" height="17" rx="6" fill="#e11d48" stroke="#e11d48" stroke-width="0"/><text x="659" y="885.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">CON</text>
+<text x="694" y="885" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /fees/concessions (waivers) &amp; POST /fees/payments/:id/refund</text>
+<rect x="632" y="894" width="54" height="17" rx="6" fill="#e11d48" stroke="#e11d48" stroke-width="0"/><text x="659" y="906.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">DUE</text>
+<text x="694" y="906" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /fees/dues (defaulters) &amp; POST /fees/reminders (Email/WA)</text>
+<rect x="632" y="915" width="54" height="17" rx="6" fill="#e11d48" stroke="#e11d48" stroke-width="0"/><text x="659" y="927.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">ONL</text>
+<text x="694" y="927" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /fees/online/initiate -&gt; /online/confirm (Gateway verify)</text>
+<rect x="632" y="936" width="54" height="17" rx="6" fill="#e11d48" stroke="#e11d48" stroke-width="0"/><text x="659" y="948.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">RCPT</text>
+<text x="694" y="948" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">sendFeeReceiptEmail() + sendFeeReminderEmail() via MailService</text>
+<rect x="1230" y="760" width="550" height="270" rx="10" fill="#111827" stroke="#818cf8" stroke-width="1.8"/>
+<path d="M 1240 760 L 1770 760 Q 1780 760 1780 770 L 1780 802 L 1230 802 L 1230 770 Q 1230 760 1240 760 Z" fill="#4f46e5"/>
+<text x="1244" y="780" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">FLOW 7: Dashboard, Communication &amp; Parent Portal</text>
+<text x="1244" y="796" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">DashboardController + CommunicationController + PortalController</text>
+<rect x="1242" y="810" width="54" height="17" rx="6" fill="#4f46e5" stroke="#4f46e5" stroke-width="0"/><text x="1269" y="822.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">KPI</text>
+<text x="1304" y="822" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /dashboard/kpi(s)/* (students, staff, fees-today, attendance?date=)</text>
+<rect x="1242" y="831" width="54" height="17" rx="6" fill="#4f46e5" stroke="#4f46e5" stroke-width="0"/><text x="1269" y="843.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">WID</text>
+<text x="1304" y="843" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /dashboard/summary, /communication-balance, /staff-attendance</text>
+<rect x="1242" y="852" width="54" height="17" rx="6" fill="#4f46e5" stroke="#4f46e5" stroke-width="0"/><text x="1269" y="864.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">ACT</text>
+<text x="1304" y="864" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /dashboard/quick-actions, /pending-actions, /approvals/:id/decision</text>
+<rect x="1242" y="873" width="54" height="17" rx="6" fill="#4f46e5" stroke="#4f46e5" stroke-width="0"/><text x="1269" y="885.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">SRCH</text>
+<text x="1304" y="885" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /search (omni-search) &amp; GET /notifications (+read/read-all)</text>
+<rect x="1242" y="894" width="54" height="17" rx="6" fill="#4f46e5" stroke="#4f46e5" stroke-width="0"/><text x="1269" y="906.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">COMM</text>
+<text x="1304" y="906" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">/communication/notices, /templates, /threads/:id/messages</text>
+<rect x="1242" y="915" width="54" height="17" rx="6" fill="#4f46e5" stroke="#4f46e5" stroke-width="0"/><text x="1269" y="927.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">PRTL</text>
+<text x="1304" y="927" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /portal/children/:id/(overview|attendance|fees|results)</text>
+<rect x="1242" y="936" width="54" height="17" rx="6" fill="#4f46e5" stroke="#4f46e5" stroke-width="0"/><text x="1269" y="948.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">PLEV</text>
+<text x="1304" y="948" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /portal/children/:id/leave -&gt; SaasStudentLeave workflow</text>
+<rect x="1810" y="760" width="540" height="270" rx="10" fill="#111827" stroke="#fbbf24" stroke-width="1.8"/>
+<path d="M 1820 760 L 2340 760 Q 2350 760 2350 770 L 2350 802 L 1810 802 L 1810 770 Q 1810 760 1820 760 Z" fill="#b45309"/>
+<text x="1824" y="780" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">FLOW 8: Bulk Imports, Reports &amp; Settings</text>
+<text x="1824" y="796" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">BulkController + ReportsController + SettingsController</text>
+<rect x="1822" y="810" width="54" height="17" rx="6" fill="#b45309" stroke="#b45309" stroke-width="0"/><text x="1849" y="822.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">TMPL</text>
+<text x="1884" y="822" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /bulk/templates/:entity (Students, Staff, Fees, Marks, Guardians)</text>
+<rect x="1822" y="831" width="54" height="17" rx="6" fill="#b45309" stroke="#b45309" stroke-width="0"/><text x="1849" y="843.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">UPLD</text>
+<text x="1884" y="843" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /bulk/upload -&gt; Parse/validate -&gt; /rows preview -&gt; /commit</text>
+<rect x="1822" y="852" width="54" height="17" rx="6" fill="#b45309" stroke="#b45309" stroke-width="0"/><text x="1849" y="864.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">RPT</text>
+<text x="1884" y="864" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /reports/catalog -&gt; POST /reports/:key/(data|export) -&gt; /exports/:jobId</text>
+<rect x="1822" y="873" width="54" height="17" rx="6" fill="#b45309" stroke="#b45309" stroke-width="0"/><text x="1849" y="885.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">SET</text>
+<text x="1884" y="885" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET/PUT /settings/school &amp; /settings/preferences (SMTP config)</text>
+<rect x="1822" y="894" width="54" height="17" rx="6" fill="#b45309" stroke="#b45309" stroke-width="0"/><text x="1849" y="906.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">FILE</text>
+<text x="1884" y="906" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">POST /files/upload -&gt; StorageService (/tmp/uploads on Vercel)</text>
+<rect x="1822" y="915" width="54" height="17" rx="6" fill="#b45309" stroke="#b45309" stroke-width="0"/><text x="1849" y="927.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">AUD</text>
+<text x="1884" y="927" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /audit-logs -&gt; Tamper-evident tenant audit trail</text>
+<rect x="1822" y="936" width="54" height="17" rx="6" fill="#b45309" stroke="#b45309" stroke-width="0"/><text x="1849" y="948.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">HLTH</text>
+<text x="1884" y="948" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">GET /health/live &amp; /health/ready (DB + Redis liveness probes)</text>
+<line x1="320" y1="705" x2="320" y2="760" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-green)"/>
+<rect x="257.75" y="714.5" width="124.5" height="17" rx="4" fill="#0b1120" stroke="#34d399" stroke-width="1"/>
+<text x="320" y="726.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="bold" fill="#34d399" text-anchor="middle">Session &amp; Classes</text>
+<line x1="910" y1="705" x2="910" y2="760" stroke="#c084fc" stroke-width="2" marker-end="url(#arrow-purple)"/>
+<rect x="851" y="714.5" width="118" height="17" rx="4" fill="#0b1120" stroke="#c084fc" stroke-width="1"/>
+<text x="910" y="726.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="bold" fill="#c084fc" text-anchor="middle">Tenant &amp; AuthCtx</text>
+<line x1="1505" y1="705" x2="1505" y2="760" stroke="#22d3ee" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+<rect x="1442.75" y="714.5" width="124.5" height="17" rx="4" fill="#0b1120" stroke="#22d3ee" stroke-width="1"/>
+<text x="1505" y="726.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="bold" fill="#22d3ee" text-anchor="middle">Timetable &amp; Staff</text>
+<line x1="2080" y1="705" x2="2080" y2="760" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)"/>
+<rect x="2027.5" y="714.5" width="105" height="17" rx="4" fill="#0b1120" stroke="#fbbf24" stroke-width="1"/>
+<text x="2080" y="726.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="bold" fill="#fbbf24" text-anchor="middle">Student &amp; Docs</text>
+<line x1="590" y1="550" x2="620" y2="550" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+<line x1="1200" y1="550" x2="1230" y2="550" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-green)"/>
+<line x1="1780" y1="550" x2="1810" y2="550" stroke="#22d3ee" stroke-width="2" marker-end="url(#arrow-cyan)"/>
+<text x="50" y="1085" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#fbbf24" text-anchor="start">3. SHARED INFRASTRUCTURE, ID GENERATION &amp; ASYNC DISPATCH LAYER (src/infra/ + src/common/)</text>
+<rect x="50" y="1105" width="440" height="200" rx="10" fill="#111827" stroke="#0284c7" stroke-width="1.8"/>
+<path d="M 60 1105 L 480 1105 Q 490 1105 490 1115 L 490 1147 L 50 1147 L 50 1115 Q 50 1105 60 1105 Z" fill="#0284c7"/>
+<text x="64" y="1125" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">PrismaService &amp; TenantContext</text>
+<text x="64" y="1141" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">PostgreSQL 16 + RLS Isolation</text>
+<text x="64" y="1167" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• AsyncLocalStorage TenantContext per request</text>
+<text x="64" y="1188" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• TenantTx.run() -&gt; SET LOCAL app.tenant_id</text>
+<text x="64" y="1209" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• OnModuleInit checks &amp; non-destructive DDL</text>
+<text x="64" y="1230" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Direct Neon PostgreSQL TLS connection pool</text>
+<line x1="270" y1="1030" x2="270" y2="1105" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)"/>
+<rect x="515" y="1105" width="440" height="200" rx="10" fill="#111827" stroke="#059669" stroke-width="1.8"/>
+<path d="M 525 1105 L 945 1105 Q 955 1105 955 1115 L 955 1147 L 515 1147 L 515 1115 Q 515 1105 525 1105 Z" fill="#059669"/>
+<text x="529" y="1125" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">IdGenerator &amp; IdMigrationService</text>
+<text x="529" y="1141" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">Readable School-Coded IDs</text>
+<text x="529" y="1167" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Format: &lt;SCHOOL_CODE&gt;-&lt;ENTITY&gt;-&lt;NNNN&gt;</text>
+<text x="529" y="1188" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Atomic upsert on saas_id_sequences table</text>
+<text x="529" y="1209" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Global per-prefix sequence (prevents 23505)</text>
+<text x="529" y="1230" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• information_schema check (prevents 42P01)</text>
+<line x1="735" y1="1030" x2="735" y2="1105" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)"/>
+<rect x="980" y="1105" width="440" height="200" rx="10" fill="#111827" stroke="#7c3aed" stroke-width="1.8"/>
+<path d="M 990 1105 L 1410 1105 Q 1420 1105 1420 1115 L 1420 1147 L 980 1147 L 980 1115 Q 980 1105 990 1105 Z" fill="#7c3aed"/>
+<text x="994" y="1125" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">MailService (SMTP Engine)</text>
+<text x="994" y="1141" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">Nodemailer + Per-Tenant Config</text>
+<text x="994" y="1167" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Resolves tenant SMTP prefs or .env SMTP</text>
+<text x="994" y="1188" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Onboarding Welcome &amp; Teacher Invite HTML</text>
+<text x="994" y="1209" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Forgot-Password 6-digit OTP emails</text>
+<text x="994" y="1230" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Fee Receipts, Reminders &amp; PDF Attachments</text>
+<line x1="1200" y1="1030" x2="1200" y2="1105" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)"/>
+<rect x="1445" y="1105" width="440" height="200" rx="10" fill="#111827" stroke="#d97706" stroke-width="1.8"/>
+<path d="M 1455 1105 L 1875 1105 Q 1885 1105 1885 1115 L 1885 1147 L 1445 1147 L 1445 1115 Q 1445 1105 1455 1105 Z" fill="#d97706"/>
+<text x="1459" y="1125" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">RedisService &amp; QueueService</text>
+<text x="1459" y="1141" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">Caching + BullMQ Workers</text>
+<text x="1459" y="1167" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Tenant-namespaced keys: t:{tenantId}:*</text>
+<text x="1459" y="1188" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• 2FA brute-force lockout counters (5 tries)</text>
+<text x="1459" y="1209" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• In-memory fallback when Redis offline</text>
+<text x="1459" y="1230" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Worker queues: notifications, imports, exports</text>
+<line x1="1665" y1="1030" x2="1665" y2="1105" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)"/>
+<rect x="1910" y="1105" width="440" height="200" rx="10" fill="#111827" stroke="#e11d48" stroke-width="1.8"/>
+<path d="M 1920 1105 L 2340 1105 Q 2350 1105 2350 1115 L 2350 1147 L 1910 1147 L 1910 1115 Q 1910 1105 1920 1105 Z" fill="#e11d48"/>
+<text x="1924" y="1125" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">StorageService &amp; EnvConfig</text>
+<text x="1924" y="1141" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">Serverless-Safe File &amp; Config</text>
+<text x="1924" y="1167" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Vercel/Lambda /tmp/uploads fallback</text>
+<text x="1924" y="1188" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Local ./uploads directory in dev/VM</text>
+<text x="1924" y="1209" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Loads .env.local -&gt; .env (strips [SENSITIVE])</text>
+<text x="1924" y="1230" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• PDFKit stream generation for documents</text>
+<line x1="2130" y1="1030" x2="2130" y2="1105" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)"/>
+<text x="50" y="1365" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#fb7185" text-anchor="start">4. PERSISTENCE &amp; EXTERNAL SERVICES</text>
+<rect x="50" y="1385" width="740" height="340" rx="10" fill="#111827" stroke="#1e3a8a" stroke-width="1.8"/>
+<path d="M 60 1385 L 780 1385 Q 790 1385 790 1395 L 790 1427 L 50 1427 L 50 1395 Q 50 1385 60 1385 Z" fill="#1e3a8a"/>
+<text x="64" y="1405" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">PostgreSQL 16 (Neon Cloud) — Core Multi-Tenant Tables</text>
+<text x="64" y="1421" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">prisma/schema.prisma + runtime DDL tables</text>
+<rect x="62" y="1435" width="54" height="17" rx="6" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="0"/><text x="89" y="1447.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">SAAS</text>
+<text x="124" y="1447" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">tenants, users, tenant_roles, refresh_tokens, password_resets</text>
+<rect x="62" y="1456" width="54" height="17" rx="6" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="0"/><text x="89" y="1468.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">BILL</text>
+<text x="124" y="1468" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">saas_plans, subscriptions, subscription_invoices, payment_orders</text>
+<rect x="62" y="1477" width="54" height="17" rx="6" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="0"/><text x="89" y="1489.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">2FA</text>
+<text x="124" y="1489" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">two_factor_challenges, two_factor_recovery_codes, _requests</text>
+<rect x="62" y="1498" width="54" height="17" rx="6" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="0"/><text x="89" y="1510.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">ACAD</text>
+<text x="124" y="1510" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">saas_academic_sessions, school_classes, class_sections, school_subjects</text>
+<rect x="62" y="1519" width="54" height="17" rx="6" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="0"/><text x="89" y="1531.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">DEPT</text>
+<text x="124" y="1531" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">saas_departments, grade_scales, calendar_events, saas_periods</text>
+<rect x="62" y="1540" width="54" height="17" rx="6" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="0"/><text x="89" y="1552.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">PPL</text>
+<text x="124" y="1552" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">saas_students, saas_student_enrollments, saas_student_leaves, saas_staff</text>
+<rect x="62" y="1561" width="54" height="17" rx="6" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="0"/><text x="89" y="1573.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">OPS</text>
+<text x="124" y="1573" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">saas_student_attendance, saas_staff_attendance, saas_timetable_entries</text>
+<rect x="62" y="1582" width="54" height="17" rx="6" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="0"/><text x="89" y="1594.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">EXM</text>
+<text x="124" y="1594" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">saas_exams, saas_exam_papers, saas_exam_marks</text>
+<rect x="62" y="1603" width="54" height="17" rx="6" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="0"/><text x="89" y="1615.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">FIN</text>
+<text x="124" y="1615" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">saas_fee_categories, _structures, _student_fee_lines, _payments, _concessions</text>
+<rect x="62" y="1624" width="54" height="17" rx="6" fill="#1e3a8a" stroke="#1e3a8a" stroke-width="0"/><text x="89" y="1636.5" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff" text-anchor="middle">COM</text>
+<text x="124" y="1636" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">saas_notices, saas_message_templates, saas_chat_threads, _messages, audit_logs</text>
+<rect x="830" y="1385" width="480" height="160" rx="10" fill="#111827" stroke="#7c3aed" stroke-width="1.8"/>
+<path d="M 840 1385 L 1300 1385 Q 1310 1385 1310 1395 L 1310 1427 L 830 1427 L 830 1395 Q 830 1385 840 1385 Z" fill="#7c3aed"/>
+<text x="844" y="1405" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">SMTP Mail Server (Gmail / Custom)</text>
+<text x="844" y="1421" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">Real-Time Transactional Email</text>
+<text x="844" y="1447" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Onboarding Welcome + Dashboard Link</text>
+<text x="844" y="1468" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Teacher Portal Invite + Temp Password</text>
+<text x="844" y="1489" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Forgot Password OTP + Fee/Leave/PDF Alerts</text>
+<rect x="830" y="1565" width="480" height="160" rx="10" fill="#111827" stroke="#d97706" stroke-width="1.8"/>
+<path d="M 840 1565 L 1300 1565 Q 1310 1565 1310 1575 L 1310 1607 L 830 1607 L 830 1575 Q 830 1565 840 1565 Z" fill="#d97706"/>
+<text x="844" y="1585" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">Redis 7 + BullMQ Worker Process</text>
+<text x="844" y="1601" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">node dist/worker.js</text>
+<text x="844" y="1627" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Async queues: outbox-relay, notifications</text>
+<text x="844" y="1648" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Bulk CSV/Excel imports &amp; async report exports</text>
+<text x="844" y="1669" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• 2FA rate-limit &amp; token/session caching</text>
+<rect x="1350" y="1385" width="480" height="160" rx="10" fill="#111827" stroke="#0284c7" stroke-width="1.8"/>
+<path d="M 1360 1385 L 1820 1385 Q 1830 1385 1830 1395 L 1830 1427 L 1350 1427 L 1350 1395 Q 1350 1385 1360 1385 Z" fill="#0284c7"/>
+<text x="1364" y="1405" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">Vercel Serverless / Node Runtime</text>
+<text x="1364" y="1421" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">src/server.ts + src/main.ts</text>
+<text x="1364" y="1447" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Express preset adapter wrapping Fastify</text>
+<text x="1364" y="1468" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Stateless JWT verification across cold starts</text>
+<text x="1364" y="1489" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Auto-schema guards &amp; /tmp writable storage</text>
+<rect x="1350" y="1565" width="480" height="160" rx="10" fill="#111827" stroke="#059669" stroke-width="1.8"/>
+<path d="M 1360 1565 L 1820 1565 Q 1830 1565 1830 1575 L 1830 1607 L 1350 1607 L 1350 1575 Q 1350 1565 1360 1565 Z" fill="#059669"/>
+<text x="1364" y="1585" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">Payment Gateway &amp; Contract Guard</text>
+<text x="1364" y="1601" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">Razorpay / Mock + api-contract.json</text>
+<text x="1364" y="1627" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• Subscription &amp; online student fee checkout</text>
+<text x="1364" y="1648" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• ContractCoverageChecker: 175/175 endpoints</text>
+<text x="1364" y="1669" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• OpenAPI 3.1 auto-served at /docs</text>
+<rect x="1870" y="1385" width="480" height="340" rx="10" fill="#111827" stroke="#0f766e" stroke-width="1.8"/>
+<path d="M 1880 1385 L 2340 1385 Q 2350 1385 2350 1395 L 2350 1427 L 1870 1427 L 1870 1395 Q 1870 1385 1880 1385 Z" fill="#0f766e"/>
+<text x="1884" y="1405" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="14" font-weight="bold" fill="#ffffff" text-anchor="start">Key Sequence &amp; Security Guarantees</text>
+<text x="1884" y="1421" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10.5" font-weight="normal" fill="#e2e8f0" text-anchor="start">Verified Production Behavior</text>
+<text x="1884" y="1447" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• 1. Multi-Tenant Isolation: every query scoped by tenantId</text>
+<text x="1884" y="1468" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• 2. Admin Login: dropdown {id, name} -&gt; tenantId verified</text>
+<text x="1884" y="1489" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• 3. Teacher/Parent Login: email/phone + password (no tenantId)</text>
+<text x="1884" y="1510" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• 4. 2FA Policy: Optional &amp; self-managed in Profile Settings</text>
+<text x="1884" y="1531" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• 5. Password Security: Argon2id + Refresh Token family reuse check</text>
+<text x="1884" y="1552" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• 6. Financial Math: decimal.js + idempotency keys on payments</text>
+<text x="1884" y="1573" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• 7. ID Format: Global per-schoolCode atomic sequences</text>
+<text x="1884" y="1594" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• 8. Mail Reliability: Non-blocking async dispatch with error catch</text>
+<text x="1884" y="1615" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="11.5" font-weight="normal" fill="#cbd5e1" text-anchor="start">• 9. Tests: 14 Vitest suites + Contract coverage verification</text>
+<line x1="270" y1="1305" x2="270" y2="1385" stroke="#38bdf8" stroke-width="2" marker-end="url(#arrow-blue)"/>
+<rect x="233.75" y="1327" width="72.5" height="17" rx="4" fill="#0b1120" stroke="#38bdf8" stroke-width="1"/>
+<text x="270" y="1339" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="bold" fill="#38bdf8" text-anchor="middle">SQL / TLS</text>
+<line x1="735" y1="1305" x2="620" y2="1385" stroke="#34d399" stroke-width="2" marker-end="url(#arrow-green)"/>
+<rect x="641.25" y="1327" width="72.5" height="17" rx="4" fill="#0b1120" stroke="#34d399" stroke-width="1"/>
+<text x="677.5" y="1339" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="bold" fill="#34d399" text-anchor="middle">Sequences</text>
+<line x1="1200" y1="1305" x2="1070" y2="1385" stroke="#c084fc" stroke-width="2" marker-end="url(#arrow-purple)"/>
+<rect x="1102" y="1327" width="66" height="17" rx="4" fill="#0b1120" stroke="#c084fc" stroke-width="1"/>
+<text x="1135" y="1339" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="bold" fill="#c084fc" text-anchor="middle">SMTP 587</text>
+<line x1="1665" y1="1305" x2="1310" y2="1645" stroke="#fbbf24" stroke-width="2" marker-end="url(#arrow-amber)"/>
+<rect x="1448" y="1457" width="79" height="17" rx="4" fill="#0b1120" stroke="#fbbf24" stroke-width="1"/>
+<text x="1487.5" y="1469" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="bold" fill="#fbbf24" text-anchor="middle">Jobs/Cache</text>
+<line x1="2130" y1="1305" x2="1830" y2="1465" stroke="#fb7185" stroke-width="2" marker-end="url(#arrow-rose)"/>
+<rect x="1940.5" y="1367" width="79" height="17" rx="4" fill="#0b1120" stroke="#fb7185" stroke-width="1"/>
+<text x="1980" y="1379" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="10" font-weight="bold" fill="#fb7185" text-anchor="middle">/tmp + Env</text>
+<text x="1200" y="1762" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="12" font-weight="normal" fill="#64748b" text-anchor="middle">Generated from EduTrio School ERP Backend Codebase (NestJS 10 • Fastify • Prisma • PostgreSQL)</text>
+</svg>

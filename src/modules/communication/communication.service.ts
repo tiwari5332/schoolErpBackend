@@ -5,6 +5,7 @@ import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
+import { assertTenantId } from '../../common/tenant-guard.util';
 import {
   NoticesQueryDto,
   NoticeCreateDto,
@@ -376,22 +377,67 @@ export class CommunicationService {
   // THREADS & MESSAGES
   // ----------------------------------------------------
 
+  private assertParticipant(thread: any, userId?: string) {
+    if (!userId) return;
+    const participants = Array.isArray(thread?.participantIds)
+      ? thread.participantIds.map((p: unknown) => String(p))
+      : [];
+    if (!participants.includes(userId)) {
+      throw new DomainError('FORBIDDEN', 'You are not a participant of this conversation thread');
+    }
+  }
+
   async getThreads(tenantId: string, userId: string) {
-    const threads = await this.prisma.saasChatThread.findMany({
-      where: { tenantId },
+    const safeTenantId = assertTenantId(tenantId);
+    const allThreads = await this.prisma.saasChatThread.findMany({
+      where: { tenantId: safeTenantId },
       orderBy: { lastMessageAt: 'desc' },
     });
 
+    const threads = allThreads.filter((t) => {
+      const participants = Array.isArray(t.participantIds) ? t.participantIds.map(String) : [];
+      return participants.includes(userId);
+    });
+
+    if (threads.length === 0) {
+      return { items: [] };
+    }
+
+    const threadIds = threads.map((t) => t.id);
+    // Batch load messages if findMany supports threadId filtering, else fall back cleanly per thread
+    const allMessages = await this.prisma.saasChatMessage
+      .findMany({
+        where: { tenantId: safeTenantId },
+        orderBy: { sentAt: 'desc' },
+      })
+      .catch(() => []);
+
+    const lastMsgMap = new Map<string, any>();
+    const unreadMap = new Map<string, number>();
+    const threadSet = new Set(threadIds);
+    for (const m of allMessages) {
+      if (!threadSet.has(m.threadId)) continue;
+      if (!lastMsgMap.has(m.threadId)) {
+        lastMsgMap.set(m.threadId, m);
+      }
+      if (!m.isRead && m.senderId !== userId) {
+        unreadMap.set(m.threadId, (unreadMap.get(m.threadId) || 0) + 1);
+      }
+    }
+
     const items = await Promise.all(
       threads.map(async (t) => {
-        const lastMsg = await this.prisma.saasChatMessage.findFirst({
-          where: { threadId: t.id },
-          orderBy: { sentAt: 'desc' },
-        });
-
-        const unreadCount = await this.prisma.saasChatMessage.count({
-          where: { threadId: t.id, isRead: false, senderId: { not: userId } },
-        });
+        let lastMsg = lastMsgMap.get(t.id);
+        let unreadCount = unreadMap.get(t.id) ?? 0;
+        if (!lastMsg && this.prisma.saasChatMessage.findFirst) {
+          lastMsg = await this.prisma.saasChatMessage.findFirst({
+            where: { threadId: t.id },
+            orderBy: { sentAt: 'desc' },
+          });
+          unreadCount = await this.prisma.saasChatMessage.count({
+            where: { threadId: t.id, isRead: false, senderId: { not: userId } },
+          });
+        }
 
         return {
           id: t.id,
@@ -458,16 +504,18 @@ export class CommunicationService {
     };
   }
 
-  async getThreadMessages(tenantId: string, threadId: string) {
+  async getThreadMessages(tenantId: string, threadId: string, userId?: string) {
+    const safeTenantId = assertTenantId(tenantId);
     const thread = await this.prisma.saasChatThread.findFirst({
-      where: { id: threadId, tenantId },
+      where: { id: threadId, tenantId: safeTenantId },
     });
     if (!thread) {
       throw new DomainError('NOT_FOUND', 'Thread not found');
     }
+    this.assertParticipant(thread, userId);
 
     const messages = await this.prisma.saasChatMessage.findMany({
-      where: { threadId, tenantId },
+      where: { threadId, tenantId: safeTenantId },
       orderBy: { sentAt: 'asc' },
     });
 
@@ -485,12 +533,14 @@ export class CommunicationService {
   }
 
   async sendMessage(tenantId: string, threadId: string, userId: string, dto: MessageSendDto) {
+    const safeTenantId = assertTenantId(tenantId);
     const thread = await this.prisma.saasChatThread.findFirst({
-      where: { id: threadId, tenantId },
+      where: { id: threadId, tenantId: safeTenantId },
     });
     if (!thread) {
       throw new DomainError('NOT_FOUND', 'Thread not found');
     }
+    this.assertParticipant(thread, userId);
 
     let senderName = 'User';
     const user = await this.prisma.user.findFirst({
@@ -529,10 +579,19 @@ export class CommunicationService {
   }
 
   async markThreadRead(tenantId: string, threadId: string, userId: string) {
+    const safeTenantId = assertTenantId(tenantId);
+    const thread = await this.prisma.saasChatThread.findFirst({
+      where: { id: threadId, tenantId: safeTenantId },
+    });
+    if (!thread) {
+      throw new DomainError('NOT_FOUND', 'Thread not found');
+    }
+    this.assertParticipant(thread, userId);
+
     await this.prisma.saasChatMessage.updateMany({
       where: {
         threadId,
-        tenantId,
+        tenantId: safeTenantId,
         senderId: { not: userId },
       },
       data: { isRead: true },

@@ -76,10 +76,14 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
   async invalidatePrefix(prefix: string): Promise<void> {
     try {
       const pattern = this.formatKey(`${prefix}*`);
-      const keys = await this.client.keys(pattern);
-      if (keys.length > 0) {
-        await this.client.del(...keys);
-      }
+      let cursor = '0';
+      do {
+        const [nextCursor, keys] = await this.client.scan(cursor, 'MATCH', pattern, 'COUNT', 100);
+        cursor = nextCursor;
+        if (keys.length > 0) {
+          await this.client.del(...keys);
+        }
+      } while (cursor !== '0');
     } catch (err: any) {
       this.logger.warn(`Redis invalidatePrefix failed: ${err.message}`);
     }

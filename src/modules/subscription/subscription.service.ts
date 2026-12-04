@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import crypto from 'crypto';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
@@ -128,7 +129,7 @@ export class SubscriptionService {
       : 30 * 24 * 60 * 60 * 1000;
     const currentPeriodEnd = new Date(now.getTime() + periodDurationMs);
 
-    const invoiceNumber = `INV-${now.getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const invoiceNumber = `INV-${now.getFullYear()}-${crypto.randomInt(1000, 10000)}`;
 
     const updatedSub = await this.prisma.$transaction(async (tx) => {
       // 1. Mark order paid

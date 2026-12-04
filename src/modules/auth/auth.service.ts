@@ -38,8 +38,10 @@ export class AuthService {
       email: user.email,
       phone: user.phone || null,
       avatarUrl: user.avatarUrl || null,
+      tenantId: user.tenantId || null,
+      schoolId: user.tenantId || null,
       roleId: user.roleId,
-      roleKey: user.roleKey,
+      roleKey: user.role?.key || user.roleKey,
       roleName: user.roleName || user.role?.name || 'User',
       status: user.status,
       linkedStaffId: user.linkedStaffId || null,
@@ -73,9 +75,10 @@ export class AuthService {
 
   async listTenants(search?: string) {
     const tenants = await this.repo.listTenants(search);
-    return tenants.map((t) => ({
+    return tenants.map((t: any) => ({
       id: t.id,
       name: t.name,
+      ...(t.slug ? { slug: t.slug } : {}),
     }));
   }
 
@@ -83,45 +86,102 @@ export class AuthService {
     let tenantId: string | undefined;
     let tenant: any = null;
 
-    const targetTenantId = dto.tenantId || dto.tenant_id || dto.id;
+    const portalHint = String(dto.portal || dto.loginType || dto.role || '').trim().toUpperCase();
+    const isParentOrStudentPortal =
+      portalHint === 'PARENT' ||
+      portalHint === 'STUDENT';
 
-    if (targetTenantId) {
-      tenant = await this.repo.findTenantById(targetTenantId);
-      if (!tenant) {
-        // Fallback in case a slug was passed in tenantId field
-        tenant = await this.repo.findTenantBySlug(targetTenantId);
+    const rawTenantId = (dto.tenantId || dto.tenant_id || dto.schoolId || dto.id || '').trim();
+    const rawTenantSlug = (dto.tenantSlug || '').trim();
+
+    if (!isParentOrStudentPortal) {
+      if (rawTenantId) {
+        tenant = await this.repo.findTenantById(rawTenantId);
+        if (!tenant) {
+          // Fallback in case a slug was passed in tenantId field
+          tenant = await this.repo.findTenantBySlug(rawTenantId);
+        }
+        if (!tenant && rawTenantSlug) {
+          tenant = await this.repo.findTenantBySlug(rawTenantSlug);
+        }
+        if (!tenant && !dto.tenantFromHeader) {
+          throw new DomainError('UNAUTHENTICATED', `Tenant not found with provided ID '${rawTenantId}'`);
+        }
+        if (tenant) {
+          tenantId = tenant.id;
+        }
+      } else if (rawTenantSlug) {
+        tenant = await this.repo.findTenantBySlug(rawTenantSlug);
+        if (!tenant) {
+          tenant = await this.repo.findTenantById(rawTenantSlug);
+        }
+        if (!tenant && !dto.tenantFromHeader) {
+          throw new DomainError('UNAUTHENTICATED', 'Tenant not found with provided slug');
+        }
+        if (tenant) {
+          tenantId = tenant.id;
+        }
       }
-      if (!tenant) {
-        throw new DomainError('UNAUTHENTICATED', `Tenant not found with provided ID '${targetTenantId}'`);
-      }
-      tenantId = tenant.id;
-    } else if (dto.tenantSlug) {
-      tenant = await this.repo.findTenantBySlug(dto.tenantSlug);
-      if (!tenant) {
-        tenant = await this.repo.findTenantById(dto.tenantSlug);
-      }
-      if (!tenant) {
-        throw new DomainError('UNAUTHENTICATED', 'Tenant not found with provided slug');
-      }
-      tenantId = tenant.id;
     }
 
-    const user = await this.repo.findUserByIdentifier(dto.identifier, tenantId);
-    if (!user) {
-      throw new DomainError('UNAUTHENTICATED', 'Invalid credentials');
+    let user: any = null;
+    const candidates = typeof (this.repo as any).findUsersByIdentifier === 'function'
+      ? await (this.repo as any).findUsersByIdentifier(dto.identifier, tenantId)
+      : [];
+
+    if (candidates.length > 0) {
+      const verifiedMatches: any[] = [];
+      for (const candidate of candidates) {
+        const ok = await argon2.verify(candidate.passwordHash, dto.password).catch(() => false);
+        if (ok) {
+          verifiedMatches.push(candidate);
+        }
+      }
+      if (verifiedMatches.length === 0) {
+        throw new DomainError('UNAUTHENTICATED', 'Invalid credentials');
+      }
+      if (verifiedMatches.length > 1) {
+        const distinctTenants = new Set(verifiedMatches.map((m) => m.tenantId).filter(Boolean));
+        if (distinctTenants.size > 1) {
+          throw new DomainError(
+            'VALIDATION_ERROR',
+            'Multiple schools match these credentials. Please select your school or provide schoolId / tenantSlug.',
+          );
+        }
+      }
+      user = verifiedMatches[0];
+    } else {
+      user = await this.repo.findUserByIdentifier(dto.identifier, tenantId);
+      if (!user) {
+        throw new DomainError('UNAUTHENTICATED', 'Invalid credentials');
+      }
+      if (tenantId && user.tenantId && user.tenantId !== tenantId) {
+        throw new DomainError('UNAUTHENTICATED', 'User does not belong to the specified tenant');
+      }
+      const isPasswordValid = await argon2.verify(user.passwordHash, dto.password);
+      if (!isPasswordValid) {
+        throw new DomainError('UNAUTHENTICATED', 'Invalid credentials');
+      }
     }
 
     if (tenantId && user.tenantId && user.tenantId !== tenantId) {
       throw new DomainError('UNAUTHENTICATED', 'User does not belong to the specified tenant');
     }
 
-    const isPasswordValid = await argon2.verify(user.passwordHash, dto.password);
-    if (!isPasswordValid) {
-      throw new DomainError('UNAUTHENTICATED', 'Invalid credentials');
-    }
-
     if (user.status === 'INACTIVE') {
       throw new DomainError('UNAUTHENTICATED', 'Account is deactivated');
+    }
+
+    if (typeof (this.repo as any).findStaffLinkForUser === 'function' && user.tenantId) {
+      const linkedStaff = await (this.repo as any).findStaffLinkForUser(user.tenantId, user.id, user.linkedStaffId);
+      if (linkedStaff) {
+        if (linkedStaff.status === 'RESIGNED' || linkedStaff.status === 'TERMINATED') {
+          throw new DomainError('UNAUTHENTICATED', 'Staff employment is no longer active');
+        }
+        if (!user.linkedStaffId) {
+          user.linkedStaffId = linkedStaff.id;
+        }
+      }
     }
 
     if (!tenant && user.tenantId) {
@@ -154,15 +214,48 @@ export class AuthService {
       }
     }
 
-    await this.repo.updateLastLogin(user.id);
+    const TEMP_PASSWORD_WINDOW_MS = 48 * 60 * 60 * 1000;
+    let passwordChangeDeadline: string | null = null;
+    let tempPasswordHoursRemaining: number | null = null;
 
-    const permissions = Array.isArray(user.role.permissions) ? (user.role.permissions as string[]) : [];
+    if (user.mustChangePassword) {
+      if (user.lastLoginAt) {
+        const firstLoginMs = new Date(user.lastLoginAt).getTime();
+        const deadlineMs = firstLoginMs + TEMP_PASSWORD_WINDOW_MS;
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs <= 0) {
+          throw new DomainError(
+            'FORBIDDEN',
+            'Your temporary password has expired (must be changed within 48 hours of first login). Please use Forgot Password or contact your school administrator.',
+          );
+        }
+        passwordChangeDeadline = new Date(deadlineMs).toISOString();
+        tempPasswordHoursRemaining = Math.max(1, Math.ceil(remainingMs / (60 * 60 * 1000)));
+      } else {
+        // First login with dummy password: record timestamp to start the 48-hour change window
+        const now = new Date();
+        await this.repo.updateLastLogin(user.id);
+        user.lastLoginAt = now;
+        passwordChangeDeadline = new Date(now.getTime() + TEMP_PASSWORD_WINDOW_MS).toISOString();
+        tempPasswordHoursRemaining = 48;
+      }
+    } else {
+      await this.repo.updateLastLogin(user.id);
+    }
+
+    const permissions = Array.isArray(user.role?.permissions) ? (user.role.permissions as string[]) : [];
+    const resolvedRoleKey = user.role?.key || user.roleKey;
+    const resolvedRoleName = user.roleName || user.role?.name || 'User';
 
     const tokens = await this.tokenService.createTokenPair(
       {
         id: user.id,
         tenantId: user.tenantId,
-        roleKey: user.roleKey,
+        schoolId: user.tenantId,
+        roleId: user.roleId,
+        roleKey: resolvedRoleKey,
+        roleName: resolvedRoleName,
+        linkedStaffId: user.linkedStaffId || null,
         permissions,
       },
       dto.rememberMe,
@@ -193,7 +286,8 @@ export class AuthService {
       tenant: this.sanitizeTenant(tenant),
       permissions,
       subscription,
-      mustChangePassword: user.mustChangePassword,
+      mustChangePassword: Boolean(user.mustChangePassword),
+      ...(passwordChangeDeadline ? { passwordChangeDeadline, tempPasswordHoursRemaining } : {}),
     };
   }
 
@@ -207,8 +301,22 @@ export class AuthService {
 
   async me(userId: string, tenantId?: string) {
     const user = await this.repo.findUserById(userId);
-    if (!user) {
+    if (!user || user.status === 'INACTIVE') {
       throw new DomainError('UNAUTHENTICATED', 'User not found');
+    }
+    if (tenantId && user.tenantId && user.tenantId !== tenantId) {
+      throw new DomainError('UNAUTHENTICATED', 'User does not belong to the current tenant');
+    }
+    if (typeof (this.repo as any).findStaffLinkForUser === 'function' && user.tenantId) {
+      const linkedStaff = await (this.repo as any).findStaffLinkForUser(user.tenantId, user.id, user.linkedStaffId);
+      if (linkedStaff) {
+        if (linkedStaff.status === 'RESIGNED' || linkedStaff.status === 'TERMINATED') {
+          throw new DomainError('UNAUTHENTICATED', 'Staff employment is no longer active');
+        }
+        if (!user.linkedStaffId) {
+          user.linkedStaffId = linkedStaff.id;
+        }
+      }
     }
 
     let tenant = user.tenant;
@@ -259,8 +367,8 @@ export class AuthService {
     const user = await this.repo.findUserByIdentifier(rawIdentifier);
 
     if (user) {
-      // Generate 6-digit numeric OTP
-      const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
+      // Generate cryptographically secure 6-digit numeric OTP
+      const otpCode = crypto.randomInt(100000, 1000000).toString();
       const tokenHash = crypto.createHash('sha256').update(otpCode).digest('hex');
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 mins
 
@@ -276,15 +384,7 @@ export class AuthService {
       const isMobileInput = !rawIdentifier.includes('@');
 
       this.logger.log(
-        `\n============================================================\n` +
-        `🔐 [AUTH OTP DISPATCH - FORGOT PASSWORD]\n` +
-        `User ID:      ${user.id} (${user.name})\n` +
-        `Identifier:   ${rawIdentifier} (${isMobileInput ? 'Mobile Number' : 'Email Address'})\n` +
-        `Target Mail:  ${targetEmail || 'No email registered'}\n` +
-        `Routing Mode: EMAIL ONLY (per current policy)\n` +
-        `OTP Code:     ${otpCode}\n` +
-        `Valid For:    15 minutes\n` +
-        `============================================================`
+        `[AUTH OTP DISPATCH - FORGOT PASSWORD] User=${user.id} Channel=${isMobileInput ? 'MOBILE->EMAIL' : 'EMAIL'} Delivered=${Boolean(targetEmail && this.mailService)}`,
       );
 
       // Deliver real-time email if mail service is available and email exists
@@ -324,6 +424,7 @@ export class AuthService {
     const passwordHash = await argon2.hash(dto.newPassword, { type: argon2.argon2id });
     await this.repo.updateUserPassword(resetRecord.userId, passwordHash);
     await this.repo.markPasswordResetUsed(resetRecord.id);
+    await this.tokenService.revokeRefreshToken(undefined, resetRecord.userId);
 
     return {
       message: 'Password updated',
@@ -343,6 +444,7 @@ export class AuthService {
 
     const passwordHash = await argon2.hash(dto.newPassword, { type: argon2.argon2id });
     await this.repo.updateUserPassword(userId, passwordHash);
+    await this.tokenService.revokeRefreshToken(undefined, userId);
 
     return {
       message: 'Password changed',

@@ -123,6 +123,28 @@ export class MailService {
     return res.sent;
   }
 
+  private escapeHtml(value: unknown): string {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  private safeHref(url: unknown): string {
+    const raw = String(url ?? '').trim();
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return this.escapeHtml(raw);
+      }
+    } catch {
+      // fall through
+    }
+    return '#';
+  }
+
   async sendNotificationEmail(options: {
     to: string;
     subject: string;
@@ -133,16 +155,19 @@ export class MailService {
     tenantId?: string;
   }): Promise<boolean> {
     const schoolLabel = options.schoolName || 'School Administration';
+    const escSchool = this.escapeHtml(schoolLabel);
+    const escHeading = this.escapeHtml(options.heading);
+    const escBody = this.escapeHtml(options.body);
     const badgeHtml = options.badgeText
-      ? `<span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#EEF2FF;color:#4338CA;font-size:12px;font-weight:700;margin-bottom:12px;">${options.badgeText}</span>`
+      ? `<span style="display:inline-block;padding:4px 10px;border-radius:999px;background:#EEF2FF;color:#4338CA;font-size:12px;font-weight:700;margin-bottom:12px;">${this.escapeHtml(options.badgeText)}</span>`
       : '';
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 28px; border: 1px solid #E5E7EB; border-radius: 12px; background: #FFFFFF;">
         ${badgeHtml}
-        <h2 style="color: #111827; margin: 0 0 12px 0; font-size: 20px;">${options.heading}</h2>
-        <p style="color: #374151; font-size: 14px; line-height: 22px; white-space: pre-line;">${options.body}</p>
+        <h2 style="color: #111827; margin: 0 0 12px 0; font-size: 20px;">${escHeading}</h2>
+        <p style="color: #374151; font-size: 14px; line-height: 22px; white-space: pre-line;">${escBody}</p>
         <hr style="border: none; border-top: 1px solid #E5E7EB; margin: 24px 0;" />
-        <p style="color: #6B7280; font-size: 12px; margin: 0;">Sent in real time by ${schoolLabel}</p>
+        <p style="color: #6B7280; font-size: 12px; margin: 0;">Sent in real time by ${escSchool}</p>
       </div>
     `;
     const text = `${options.heading}\n\n${options.body}\n\n--\n${schoolLabel}`;
@@ -166,14 +191,14 @@ export class MailService {
     const lineRowsHtml = options.lines
       .map(
         (l) =>
-          `<tr><td style="padding:8px;border-bottom:1px solid #E5E7EB;">${l.categoryName}${l.period ? ` (${l.period})` : ''}</td><td style="padding:8px;border-bottom:1px solid #E5E7EB;text-align:right;font-weight:600;">₹${Number(l.amount).toLocaleString('en-IN')}</td></tr>`,
+          `<tr><td style="padding:8px;border-bottom:1px solid #E5E7EB;">${this.escapeHtml(l.categoryName)}${l.period ? ` (${this.escapeHtml(l.period)})` : ''}</td><td style="padding:8px;border-bottom:1px solid #E5E7EB;text-align:right;font-weight:600;">₹${Number(l.amount).toLocaleString('en-IN')}</td></tr>`,
       )
       .join('');
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 28px; border: 1px solid #E5E7EB; border-radius: 12px;">
-        <h2 style="color: #111827; margin-top: 0;">${schoolLabel}</h2>
+        <h2 style="color: #111827; margin-top: 0;">${this.escapeHtml(schoolLabel)}</h2>
         <p style="color: #059669; font-weight: 700; font-size: 14px;">Official Fee Payment Confirmation</p>
-        <p style="color: #374151; font-size: 14px;">Receipt No: <strong>${options.receiptNo}</strong><br />Student: <strong>${options.studentName}</strong> (${options.className})<br />Mode: <strong>${options.mode}</strong> | Date: ${options.paidAt}</p>
+        <p style="color: #374151; font-size: 14px;">Receipt No: <strong>${this.escapeHtml(options.receiptNo)}</strong><br />Student: <strong>${this.escapeHtml(options.studentName)}</strong> (${this.escapeHtml(options.className)})<br />Mode: <strong>${this.escapeHtml(options.mode)}</strong> | Date: ${this.escapeHtml(options.paidAt)}</p>
         <table style="width:100%;border-collapse:collapse;margin:16px 0;font-size:13px;">
           <thead><tr style="background:#F9FAFB;"><th style="padding:8px;text-align:left;">Fee Head</th><th style="padding:8px;text-align:right;">Amount</th></tr></thead>
           <tbody>${lineRowsHtml}</tbody>
@@ -208,6 +233,8 @@ export class MailService {
 
   async sendPasswordResetOtp(toEmail: string, otp: string, userName?: string): Promise<boolean> {
     const greeting = userName ? `Hello ${userName},` : 'Hello,';
+    const escGreeting = userName ? `Hello ${this.escapeHtml(userName)},` : 'Hello,';
+    const escOtp = this.escapeHtml(otp);
     const subject = `Your Password Reset OTP - EduTrio ERP`;
 
     const textContent = `${greeting}\n\nYour 6-digit verification OTP for password reset is: ${otp}\n\nThis code will expire in 15 minutes.\n\nIf you did not request this, please ignore this email or contact your school administrator.`;
@@ -219,11 +246,11 @@ export class MailService {
           <p style="color: #6B7280; font-size: 14px; margin-top: 4px;">Password Reset Verification</p>
         </div>
 
-        <p style="color: #374151; font-size: 16px; line-height: 24px; margin-bottom: 16px;">${greeting}</p>
+        <p style="color: #374151; font-size: 16px; line-height: 24px; margin-bottom: 16px;">${escGreeting}</p>
         <p style="color: #374151; font-size: 15px; line-height: 22px;">We received a request to reset your password. Use the verification code below to complete the reset:</p>
 
         <div style="background-color: #F3F4F6; border-radius: 8px; padding: 20px; text-align: center; margin: 24px 0;">
-          <span style="font-family: monospace; font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #1F2937;">${otp}</span>
+          <span style="font-family: monospace; font-size: 32px; font-weight: 700; letter-spacing: 8px; color: #1F2937;">${escOtp}</span>
           <p style="color: #6B7280; font-size: 13px; margin: 8px 0 0 0;">Valid for 15 minutes</p>
         </div>
 
@@ -261,14 +288,15 @@ export class MailService {
     tenantId?: string;
   }): Promise<{ sent: boolean; to: string; error?: string }> {
     const schoolLabel = options.schoolName || 'School Administration';
-    const studentLabel = options.studentName ? ` for ${options.studentName}` : '';
+    const studentLabel = options.studentName ? ` for ${this.escapeHtml(options.studentName)}` : '';
+    const escSchool = this.escapeHtml(schoolLabel);
     const html = `
       <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 28px; border: 1px solid #E5E7EB; border-radius: 12px; background: #FFFFFF;">
-        <h2 style="color: #111827; margin: 0 0 8px 0; font-size: 20px;">${schoolLabel}</h2>
-        <p style="color: #374151; font-size: 14px; line-height: 22px; white-space: pre-line;">${options.bodyText}</p>
+        <h2 style="color: #111827; margin: 0 0 8px 0; font-size: 20px;">${escSchool}</h2>
+        <p style="color: #374151; font-size: 14px; line-height: 22px; white-space: pre-line;">${this.escapeHtml(options.bodyText)}</p>
         <p style="color: #6B7280; font-size: 13px; margin: 16px 0 0 0;">Please find the attached PDF document${studentLabel}.</p>
         <hr style="border: none; border-top: 1px solid #E5E7EB; margin: 24px 0;" />
-        <p style="color: #6B7280; font-size: 12px; margin: 0;">Official communication from ${schoolLabel}.</p>
+        <p style="color: #6B7280; font-size: 12px; margin: 0;">Official communication from ${escSchool}.</p>
       </div>
     `;
     const text = `${options.bodyText}\n\nAttached: ${options.attachmentFileName}\n--\n${schoolLabel}`;
@@ -300,88 +328,246 @@ export class MailService {
     adminName: string;
     schoolName: string;
     slug: string;
+    schoolCode?: string;
+    portalUrl?: string;
     loginUrl: string;
     planName?: string;
+    platformName?: string;
+    supportEmail?: string;
   }): Promise<boolean> {
-    const greeting = options.adminName ? `Hello ${options.adminName},` : 'Hello,';
-    const subject = `Welcome to EduTrio School ERP - ${options.schoolName} is Ready!`;
+    const platformName = options.platformName || 'EduTrio School ERP';
+    const schoolCode = options.schoolCode || options.slug;
+    const portalUrl = options.portalUrl || options.loginUrl;
+    const dashboardUrl = options.loginUrl;
+    const supportEmail =
+      options.supportEmail || process.env.SUPPORT_EMAIL || process.env.SMTP_USER || 'support@edutrio.com';
+    const currentYear = String(new Date().getFullYear());
 
-    const textContent = `${greeting}
+    const subject = `Welcome aboard, ${options.schoolName}! - ${platformName}`;
 
-Congratulations! Your school "${options.schoolName}" has been successfully registered on EduTrio School ERP.
+    const textContent = `Hello ${options.adminName || options.schoolName},
 
-Here are your account details:
-• School Name: ${options.schoolName}
-• School Code / Slug: ${options.slug}
-• Administrator Email: ${options.toEmail}
-• Plan: ${options.planName || 'Growth Trial'}
+Registration Complete!
+Welcome aboard, ${options.schoolName}!
 
-You can log in to your administrative dashboard here:
-${options.loginUrl}
+Congratulations! Your institution has been successfully registered and verified on ${platformName}. Your digital campus workspace is now live and ready for setup.
 
-If you have any questions or need assistance, our support team is here to help.
+Account Details:
+• School ID: ${schoolCode}
+• Admin Email: ${options.toEmail}
+• Portal URL: ${portalUrl}
 
-Best regards,
-EduTrio Team`;
+Recommended Next Steps:
+• Configure academic sessions, classes, and sections.
+• Bulk upload or invite your teaching staff and students.
+• Customize fee structures and institutional branding.
 
-    const htmlContent = `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 580px; margin: 0 auto; padding: 32px 24px; border: 1px solid #E5E7EB; border-radius: 12px; background-color: #FFFFFF;">
-        <div style="text-align: center; margin-bottom: 28px;">
-          <h2 style="color: #4F46E5; margin: 0; font-size: 26px; font-weight: 700;">EduTrio School ERP</h2>
-          <p style="color: #10B981; font-size: 15px; font-weight: 600; margin-top: 6px;">🎉 School Onboarding Successful!</p>
-        </div>
+Go to Admin Dashboard: ${dashboardUrl}
 
-        <p style="color: #374151; font-size: 16px; line-height: 24px; margin-bottom: 16px;">${greeting}</p>
-        <p style="color: #4B5563; font-size: 15px; line-height: 24px;">
-          Welcome aboard! Your school <strong>${options.schoolName}</strong> has been successfully registered on EduTrio. Your administrative workspace is fully set up and ready to use.
-        </p>
+Need help getting started? Reply to this email or contact ${supportEmail}.
+© ${currentYear} ${platformName}. All rights reserved.`;
 
-        <div style="background-color: #F9FAFB; border: 1px solid #E5E7EB; border-radius: 10px; padding: 20px; margin: 24px 0;">
-          <h4 style="margin: 0 0 12px 0; color: #1F2937; font-size: 14px; text-transform: uppercase; letter-spacing: 0.5px;">Account Summary</h4>
-          <table style="width: 100%; border-collapse: collapse; font-size: 14px;">
-            <tr>
-              <td style="padding: 6px 0; color: #6B7280; width: 40%;">School Name:</td>
-              <td style="padding: 6px 0; color: #111827; font-weight: 600;">${options.schoolName}</td>
-            </tr>
-            <tr>
-              <td style="padding: 6px 0; color: #6B7280;">School Code (Slug):</td>
-              <td style="padding: 6px 0; color: #4F46E5; font-weight: 600; font-family: monospace;">${options.slug}</td>
-            </tr>
-            <tr>
-              <td style="padding: 6px 0; color: #6B7280;">Admin Email:</td>
-              <td style="padding: 6px 0; color: #111827; font-weight: 500;">${options.toEmail}</td>
-            </tr>
-            <tr>
-              <td style="padding: 6px 0; color: #6B7280;">Subscription Plan:</td>
-              <td style="padding: 6px 0; color: #059669; font-weight: 600;">${options.planName || 'Growth Trial'}</td>
-            </tr>
-          </table>
-        </div>
+    const htmlContent = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>School Onboarding Complete</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f4f7f9; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #334155;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #f4f7f9; padding: 40px 20px;">
+    <tr>
+      <td align="center">
+        <!-- Main Container -->
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width: 600px; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);">
+          
+          <!-- Header -->
+          <tr>
+            <td style="background-color: #2563eb; padding: 32px 40px; text-align: center;">
+              <h1 style="margin: 0; color: #ffffff; font-size: 24px; font-weight: 700; letter-spacing: -0.5px;">${this.escapeHtml(platformName)}</h1>
+            </td>
+          </tr>
 
-        <div style="text-align: center; margin: 32px 0;">
-          <a href="${options.loginUrl}" style="background-color: #4F46E5; color: #FFFFFF; padding: 14px 32px; font-size: 16px; font-weight: 600; text-decoration: none; border-radius: 8px; display: inline-block; box-shadow: 0 4px 6px -1px rgba(79, 70, 229, 0.2);">
-            Log In to Your Dashboard →
-          </a>
-        </div>
+          <!-- Body -->
+          <tr>
+            <td style="padding: 40px;">
+              <div style="display: inline-block; background-color: #dcfce7; color: #166534; font-size: 12px; font-weight: 700; padding: 6px 12px; border-radius: 20px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 16px;">
+                ✓ Registration Complete
+              </div>
+              <h2 style="margin: 0 0 16px 0; color: #0f172a; font-size: 22px; font-weight: 700;">Welcome aboard, ${this.escapeHtml(options.schoolName)}!</h2>
+              <p style="margin: 0 0 24px 0; font-size: 15px; line-height: 1.6; color: #475569;">
+                Congratulations! Your institution has been successfully registered and verified on <strong>${this.escapeHtml(platformName)}</strong>. Your digital campus workspace is now live and ready for setup.
+              </p>
 
-        <p style="color: #6B7280; font-size: 13px; line-height: 20px; text-align: center;">
-          Or copy and paste this link into your browser:<br />
-          <a href="${options.loginUrl}" style="color: #4F46E5; word-break: break-all;">${options.loginUrl}</a>
-        </p>
+              <!-- Details Card -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; margin-bottom: 28px;">
+                <tr>
+                  <td style="padding: 20px;">
+                    <p style="margin: 0 0 8px 0; font-size: 13px; color: #64748b;"><strong>School ID:</strong> <span style="color: #0f172a;">${this.escapeHtml(schoolCode)}</span></p>
+                    <p style="margin: 0 0 8px 0; font-size: 13px; color: #64748b;"><strong>Admin Email:</strong> <span style="color: #0f172a;">${this.escapeHtml(options.toEmail)}</span></p>
+                    <p style="margin: 0; font-size: 13px; color: #64748b;"><strong>Portal URL:</strong> <a href="${this.safeHref(portalUrl)}" style="color: #2563eb; text-decoration: none;">${this.escapeHtml(portalUrl)}</a></p>
+                  </td>
+                </tr>
+              </table>
 
-        <hr style="border: none; border-top: 1px solid #E5E7EB; margin: 28px 0;" />
+              <!-- Next Steps -->
+              <p style="margin: 0 0 12px 0; font-size: 14px; font-weight: 600; color: #0f172a;">Recommended Next Steps:</p>
+              <ul style="margin: 0 0 32px 0; padding-left: 20px; font-size: 14px; line-height: 1.7; color: #475569;">
+                <li>Configure academic sessions, classes, and sections.</li>
+                <li>Bulk upload or invite your teaching staff and students.</li>
+                <li>Customize fee structures and institutional branding.</li>
+              </ul>
 
-        <p style="color: #9CA3AF; font-size: 12px; text-align: center; margin: 0;">
-          © ${new Date().getFullYear()} EduTrio School ERP System. All rights reserved.
-        </p>
-      </div>
-    `;
+              <!-- CTA Button -->
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
+                <tr>
+                  <td align="center">
+                    <a href="${this.safeHref(dashboardUrl)}" style="display: inline-block; background-color: #2563eb; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; padding: 14px 32px; border-radius: 8px;">Go to Admin Dashboard →</a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="background-color: #f8fafc; padding: 24px 40px; text-align: center; border-top: 1px solid #e2e8f0;">
+              <p style="margin: 0 0 8px 0; font-size: 12px; color: #64748b;">Need help getting started? Reply to this email or contact <a href="mailto:${this.escapeHtml(supportEmail)}" style="color: #2563eb; text-decoration: none;">${this.escapeHtml(supportEmail)}</a>.</p>
+              <p style="margin: 0; font-size: 12px; color: #94a3b8;">© ${currentYear} ${this.escapeHtml(platformName)}. All rights reserved.</p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
 
     return this.sendMail({
       to: options.toEmail,
       subject,
       text: textContent,
       html: htmlContent,
+      tenantId: options.schoolCode,
+    });
+  }
+
+  async sendPortalInvitationEmail(options: {
+    toEmail: string;
+    userName: string;
+    schoolName: string;
+    roleName: string;
+    roleIdLabel?: string;
+    userId: string;
+    tempPassword: string;
+    loginUrl: string;
+    platformName?: string;
+    tenantId?: string;
+  }): Promise<boolean> {
+    const platformName = options.platformName || 'EduTrio School ERP';
+    const roleIdLabel = options.roleIdLabel || 'Employee ID';
+    const subject = `Your ${options.roleName} Portal Account is Ready - ${options.schoolName}`;
+
+    const textContent = `Hi ${options.userName},
+
+${options.schoolName} has onboarded you as a ${options.roleName} on ${platformName}. Use the credentials below to activate your account and access your classes, schedules, and updates.
+
+Account Credentials:
+• ${roleIdLabel}: ${options.userId}
+• Login Email / Username: ${options.toEmail}
+• Temporary Password: ${options.tempPassword}
+
+*For security purposes, you must change this temporary password within 48 hours of your first login.
+
+Activate Account & Login: ${options.loginUrl}
+
+Sent on behalf of ${options.schoolName} via ${platformName}.
+If you believe this was sent in error, please contact your school administrator.`;
+
+    const htmlContent = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Account Invitation</title>
+</head>
+<body style="margin: 0; padding: 0; background-color: #f4f7f9; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #334155;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #f4f7f9; padding: 40px 20px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width: 600px; background-color: #ffffff; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);">
+          
+          <!-- Top Accent Bar -->
+          <tr>
+            <td style="background-color: #4f46e5; height: 6px;"></td>
+          </tr>
+
+          <!-- Header -->
+          <tr>
+            <td style="padding: 32px 40px 16px 40px;">
+              <p style="margin: 0; font-size: 13px; font-weight: 700; color: #4f46e5; text-transform: uppercase; letter-spacing: 0.8px;">${this.escapeHtml(options.schoolName)}</p>
+              <h1 style="margin: 8px 0 0 0; color: #0f172a; font-size: 22px; font-weight: 700;">Your ${this.escapeHtml(options.roleName)} Portal Account is Ready</h1>
+            </td>
+          </tr>
+
+          <!-- Body -->
+          <tr>
+            <td style="padding: 16px 40px 40px 40px;">
+              <p style="margin: 0 0 20px 0; font-size: 15px; line-height: 1.6; color: #475569;">
+                Hi <strong>${this.escapeHtml(options.userName)}</strong>,
+              </p>
+              <p style="margin: 0 0 24px 0; font-size: 15px; line-height: 1.6; color: #475569;">
+                <strong>${this.escapeHtml(options.schoolName)}</strong> has onboarded you as a <strong>${this.escapeHtml(options.roleName)}</strong> on ${this.escapeHtml(platformName)}. Use the credentials below to activate your account and access your classes, schedules, and updates.
+              </p>
+
+              <!-- Credentials Box -->
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color: #eef2ff; border-left: 4px solid #4f46e5; border-radius: 6px; margin-bottom: 28px;">
+                <tr>
+                  <td style="padding: 20px;">
+                    <p style="margin: 0 0 8px 0; font-size: 13px; color: #3730a3;"><strong>${this.escapeHtml(roleIdLabel)}:</strong> ${this.escapeHtml(options.userId)}</p>
+                    <p style="margin: 0 0 8px 0; font-size: 13px; color: #3730a3;"><strong>Login Email / Username:</strong> ${this.escapeHtml(options.toEmail)}</p>
+                    <p style="margin: 0; font-size: 13px; color: #3730a3;"><strong>Temporary Password:</strong> <code style="background-color: #ffffff; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 14px;">${this.escapeHtml(options.tempPassword)}</code></p>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin: 0 0 28px 0; font-size: 13px; color: #64748b;">
+                *For security purposes, you must change this temporary password within 48 hours of your first login.
+              </p>
+
+              <!-- CTA Button -->
+              <table role="presentation" cellspacing="0" cellpadding="0" border="0" width="100%">
+                <tr>
+                  <td align="center">
+                    <a href="${this.safeHref(options.loginUrl)}" style="display: inline-block; background-color: #4f46e5; color: #ffffff; font-size: 15px; font-weight: 600; text-decoration: none; padding: 14px 32px; border-radius: 8px;">Activate Account & Login</a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="background-color: #f8fafc; padding: 24px 40px; text-align: center; border-top: 1px solid #e2e8f0;">
+              <p style="margin: 0 0 6px 0; font-size: 12px; color: #64748b;">Sent on behalf of <strong>${this.escapeHtml(options.schoolName)}</strong> via ${this.escapeHtml(platformName)}.</p>
+              <p style="margin: 0; font-size: 12px; color: #94a3b8;">If you believe this was sent in error, please contact your school administrator.</p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+    return this.sendMail({
+      to: options.toEmail,
+      subject,
+      text: textContent,
+      html: htmlContent,
+      tenantId: options.tenantId,
     });
   }
 }

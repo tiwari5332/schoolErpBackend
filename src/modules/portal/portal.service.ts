@@ -3,6 +3,7 @@ import { PrismaService } from '../../infra/db/prisma.service';
 import { Clock } from '../../common/clock';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
+import { assertLinkedStudentAccess, assertTenantId } from '../../common/tenant-guard.util';
 import { PortalLeaveApplyDto, PortalAttendanceQueryDto } from './dto/portal.dto';
 
 @Injectable()
@@ -12,6 +13,14 @@ export class PortalService {
     private readonly clock: Clock,
     private readonly idGen: IdGenerator,
   ) {}
+
+  async assertStudentAccess(
+    tenantId: string,
+    actor: { userId?: string; roleKey?: string } | undefined,
+    studentId: string,
+  ) {
+    return assertLinkedStudentAccess(this.prisma, tenantId, actor, studentId);
+  }
 
   private getTodayString(): string {
     return this.clock.now().toISOString().split('T')[0];
@@ -25,26 +34,134 @@ export class PortalService {
   // CHILDREN
   // ----------------------------------------------------
 
-  async getChildren(tenantId: string, _parentUserId: string) {
-    // Look up students for tenant.
-    // In real mode, parentUserId could be matched in student.guardians JSON.
-    const students = await this.prisma.saasStudent.findMany({
+  private async resolveSectionTeacher(tenantId: string, sectionId?: string | null) {
+    if (!sectionId || !this.prisma.classSection?.findFirst) return null;
+    const sec = await this.prisma.classSection.findFirst({
+      where: { id: sectionId, tenantId },
+    }).catch(() => null);
+    if (!sec?.classTeacherId || !this.prisma.saasStaff?.findFirst) return null;
+    return this.prisma.saasStaff.findFirst({
+      where: { id: sec.classTeacherId, tenantId },
+    }).catch(() => null);
+  }
+
+  async getChildren(tenantId: string, parentUserId: string) {
+    let linkedIds: string[] = [];
+    let parentUser: any = null;
+    if (this.prisma.user?.findUnique) {
+      parentUser = await this.prisma.user.findUnique({ where: { id: parentUserId } }).catch(() => null);
+      if (Array.isArray(parentUser?.linkedStudentIds) && parentUser.linkedStudentIds.length > 0) {
+        linkedIds = parentUser.linkedStudentIds.map((id: any) => String(id));
+      }
+    }
+
+    let students = await this.prisma.saasStudent.findMany({
       where: {
         tenantId,
         status: 'ACTIVE',
+        ...(linkedIds.length > 0 ? { id: { in: linkedIds } } : {}),
       },
-      take: 10,
+      take: 50,
     });
 
-    const items = students.map(s => ({
-      id: s.id,
-      name: s.fullName,
-      classId: s.classId,
-      sectionId: s.sectionId,
-      className: s.className,
-      sectionName: s.sectionName,
-      admissionNo: s.admissionNo,
-      photoUrl: s.photoUrl ?? null,
+    // If a live parent user has no linkedStudentIds array, match via guardian email/phone instead of exposing all school students
+    if (parentUser && linkedIds.length === 0 && String(parentUser.roleKey || '').toUpperCase() === 'PARENT') {
+      const pEmail = String(parentUser.email || '').trim().toLowerCase();
+      const pPhone = String(parentUser.phone || '').replace(/\D/g, '').slice(-10);
+      students = students.filter((s) => {
+        const gs = Array.isArray((s as any).guardians) ? ((s as any).guardians as any[]) : [];
+        return gs.some((g) => {
+          const ge = String(g?.email || '').trim().toLowerCase();
+          const gp = String(g?.phone || '').replace(/\D/g, '').slice(-10);
+          return (pEmail && ge && ge === pEmail) || (pPhone && gp && gp === pPhone);
+        });
+      });
+    }
+
+    const today = this.getTodayString();
+    const sectionIds = Array.from(
+      new Set(students.map((s) => s.sectionId).filter((id): id is string => Boolean(id))),
+    );
+    const sections =
+      sectionIds.length > 0 && typeof this.prisma.classSection?.findMany === 'function'
+        ? await this.prisma.classSection.findMany({
+            where: { tenantId, id: { in: sectionIds } },
+          }).catch(() => [])
+        : [];
+    const teacherIds = Array.from(
+      new Set(sections.map((sec: any) => sec.classTeacherId).filter((id): id is string => Boolean(id))),
+    );
+    const teachers =
+      teacherIds.length > 0 && typeof this.prisma.saasStaff?.findMany === 'function'
+        ? await this.prisma.saasStaff.findMany({
+            where: { tenantId, id: { in: teacherIds } },
+          }).catch(() => [])
+        : [];
+    const teacherById = new Map(teachers.map((t: any) => [t.id, t]));
+    const sectionTeacherMap = new Map<string, any>();
+    for (const sec of sections as any[]) {
+      if (sec.classTeacherId && teacherById.has(sec.classTeacherId)) {
+        sectionTeacherMap.set(sec.id, teacherById.get(sec.classTeacherId));
+      }
+    }
+
+    const items = await Promise.all(students.map(async (s) => {
+      const [allAtt, teacher] = await Promise.all([
+        this.prisma.saasStudentAttendance?.findMany
+          ? this.prisma.saasStudentAttendance.findMany({ where: { tenantId, studentId: s.id } }).catch(() => [])
+          : Promise.resolve([]),
+        s.sectionId && sectionTeacherMap.has(s.sectionId)
+          ? Promise.resolve(sectionTeacherMap.get(s.sectionId))
+          : sections.length === 0
+          ? this.resolveSectionTeacher(tenantId, s.sectionId)
+          : Promise.resolve(null),
+      ]);
+      const todayAtt = allAtt.find((a) => a.date === today) || null;
+
+      const totalDays = allAtt.length;
+      const presentDays = allAtt.filter((a) => a.status === 'PRESENT' || a.status === 'LATE').length;
+      const absentDays = allAtt.filter((a) => a.status === 'ABSENT').length;
+      const leaveDays = allAtt.filter((a) => a.status === 'HALF_DAY' || a.status === 'ON_LEAVE').length;
+      const computedPct = totalDays > 0
+        ? Number(((presentDays / totalDays) * 100).toFixed(1))
+        : Number(s.attendancePercent || 0);
+
+      const custom = (s as any).extendedProfile && typeof (s as any).extendedProfile === 'object' ? (s as any).extendedProfile : {};
+      const todayStatus = todayAtt
+        ? (todayAtt.status === 'ABSENT'
+            ? 'Absent'
+            : todayAtt.status === 'LATE'
+            ? 'Late'
+            : todayAtt.status === 'HALF_DAY'
+            ? 'Half Day'
+            : 'Present')
+        : 'Not Marked';
+
+      return {
+        id: s.id,
+        name: s.fullName,
+        classId: s.classId,
+        sectionId: s.sectionId,
+        className: s.className,
+        sectionName: s.sectionName,
+        rollNo: s.rollNo || '',
+        admissionNo: s.admissionNo,
+        photoUrl: s.photoUrl ?? null,
+        dob: s.dob || '',
+        bloodGroup: s.bloodGroup || '',
+        house: String(custom.house || ''),
+        classTeacher: teacher?.fullName || String(custom.classTeacher || ''),
+        teacherPhone: teacher?.phone || String(custom.teacherPhone || ''),
+        busRoute: String(custom.busRoute || ''),
+        busStatus: String(custom.busStatus || ''),
+        checkInTime: String(custom.checkInTime || (todayAtt?.markedAt ? `Marked at ${todayAtt.markedAt.toISOString().slice(11, 16)}` : '')),
+        todayStatus,
+        attendancePct: computedPct,
+        presentDays,
+        totalDays,
+        absentDays,
+        leaveDays,
+      };
     }));
 
     return { items };
@@ -79,21 +196,27 @@ export class PortalService {
     let nextDueDate = unpaidLines.length > 0 ? unpaidLines[0].dueDate : '';
     let nextDueAmount = unpaidLines.length > 0 ? Number(unpaidLines[0].amount) - Number(unpaidLines[0].paid) : 0;
 
-    // Latest exam result
-    const latestMarks = await this.prisma.saasExamMarks.findFirst({
-      where: { tenantId, studentId, isAbsent: false },
-      orderBy: { createdAt: 'desc' },
+    assertTenantId(tenantId);
+    // Latest published exam result (never expose unpublished exam marks to parent/student)
+    const publishedExams = await this.prisma.saasExam.findMany({
+      where: { tenantId, status: 'PUBLISHED' },
+      orderBy: { startDate: 'desc' },
+      take: 5,
     });
 
     let latestResult: { examName: string; percentage: number } | null = null;
-    if (latestMarks) {
-      const exam = await this.prisma.saasExam.findFirst({
-        where: { id: latestMarks.examId, tenantId },
+    for (const exam of publishedExams) {
+      const latestMarks = await this.prisma.saasExamMarks.findFirst({
+        where: { tenantId, studentId, examId: exam.id, isAbsent: false },
+        orderBy: { createdAt: 'desc' },
       });
-      latestResult = {
-        examName: exam ? exam.name : 'Latest Exam',
-        percentage: Number((latestMarks as any).percentage ?? latestMarks.marks ?? 0),
-      };
+      if (latestMarks) {
+        latestResult = {
+          examName: exam.name || 'Latest Exam',
+          percentage: Number((latestMarks as any).percentage ?? latestMarks.marks ?? 0),
+        };
+        break;
+      }
     }
 
     // Timetable today from Postgres (graceful empty check for partial test doubles)
@@ -112,9 +235,9 @@ export class PortalService {
       teacher: e.teacherName,
     }));
 
-    // Notices
+    // Notices (only parent/student/all visible circulars, never STAFF-only notices)
     const noticesList = await this.prisma.saasNotice.findMany({
-      where: { tenantId },
+      where: { tenantId, targetAudience: { in: ['ALL', 'STUDENTS', 'PARENTS'] } },
       orderBy: { createdAt: 'desc' },
       take: 5,
     });
@@ -262,36 +385,159 @@ export class PortalService {
       orderBy: { startDate: 'desc' },
     });
 
-    const items: Array<{
-      examId: string;
-      examName: string;
-      percentage: number;
-      grade: string;
-      publishedAt: string;
-    }> = [];
+    const examMarksPairs = await Promise.all(
+      publishedExams.map(async (exam) => ({
+        exam,
+        marks: await this.prisma.saasExamMarks.findFirst({
+          where: { tenantId, studentId, examId: exam.id },
+        }),
+      })),
+    );
 
-    for (const exam of publishedExams) {
-      const marks = await this.prisma.saasExamMarks.findFirst({
-        where: { tenantId, studentId, examId: exam.id },
-      });
+    const items = examMarksPairs
+      .filter((pair) => Boolean(pair.marks))
+      .map(({ exam, marks }) => ({
+        examId: exam.id,
+        examName: exam.name,
+        percentage: Number((marks as any).percentage ?? marks!.marks ?? 0),
+        grade: marks!.grade || '',
+        publishedAt: exam.updatedAt.toISOString(),
+      }));
 
-      if (marks) {
-        items.push({
-          examId: exam.id,
-          examName: exam.name,
-          percentage: Number((marks as any).percentage ?? marks.marks ?? 0),
-          grade: marks.grade || '',
-          publishedAt: exam.updatedAt.toISOString(),
+    let reportCard: any = null;
+    const latestExam = publishedExams[0];
+    if (latestExam) {
+      const [papers, allMarks] = await Promise.all([
+        this.prisma.saasExamPaper?.findMany?.({
+          where: { tenantId, examId: latestExam.id, classId: student.classId },
+        }) ?? Promise.resolve([]),
+        this.prisma.saasExamMarks?.findMany?.({
+          where: { tenantId, examId: latestExam.id, studentId },
+        }) ?? Promise.resolve([]),
+      ]);
+
+      const subjects: Array<{ name: string; marks: number; max: number; grade: string }> = [];
+      let totalMarks = 0;
+      let maxTotal = 0;
+
+      for (const m of allMarks) {
+        const paper = (papers as any[]).find((p) => p.subjectId === m.subjectId);
+        const max = paper ? Number(paper.maxMarks || 100) : 100;
+        const val = m.isAbsent ? 0 : Number(m.marks ?? 0);
+        const pct = max > 0 ? (val / max) * 100 : 0;
+        const grade = m.isAbsent ? 'AB' : (m.grade || (pct >= 91 ? 'A1' : pct >= 81 ? 'A2' : pct >= 71 ? 'B1' : pct >= 61 ? 'B2' : 'C1'));
+        subjects.push({
+          name: paper?.subjectName || m.subjectId,
+          marks: val,
+          max,
+          grade,
         });
+        totalMarks += val;
+        maxTotal += max;
       }
+
+      const overallPct = maxTotal > 0 ? Number(((totalMarks / maxTotal) * 100).toFixed(1)) : 0;
+      const overallGrade = maxTotal === 0
+        ? '--'
+        : overallPct >= 91
+        ? 'A1'
+        : overallPct >= 81
+        ? 'A2'
+        : overallPct >= 71
+        ? 'B1'
+        : 'B2';
+
+      const remarkRows = this.prisma.$queryRawUnsafe
+        ? await this.prisma.$queryRawUnsafe<any[]>(
+            `SELECT remark FROM saas_student_remarks WHERE tenant_id = $1 AND student_id = $2 LIMIT 1`,
+            tenantId,
+            studentId,
+          ).catch(() => [])
+        : [];
+
+      reportCard = subjects.length > 0
+        ? {
+            examId: latestExam.id,
+            examName: latestExam.name,
+            overallPct,
+            overallGrade,
+            rank: '',
+            teacherRemark: String(remarkRows?.[0]?.remark || ''),
+            subjects,
+          }
+        : null;
     }
 
-    return { items };
+    return { items, reportCard };
   }
 
   // ----------------------------------------------------
-  // LEAVE APPLY
+  // LEAVE APPLY & LIST
   // ----------------------------------------------------
+
+  async getLeaves(tenantId: string, studentId: string) {
+    const student = await this.prisma.saasStudent.findFirst({
+      where: { id: studentId, tenantId },
+    });
+    if (!student) {
+      throw new DomainError('NOT_FOUND', 'Student not found');
+    }
+
+    const [leaves, teacher] = await Promise.all([
+      this.prisma.saasStudentLeave.findMany({
+        where: { tenantId, studentId },
+        orderBy: { createdAt: 'desc' },
+      }),
+      this.resolveSectionTeacher(tenantId, student.sectionId),
+    ]);
+
+    const custom = (student as any).extendedProfile && typeof (student as any).extendedProfile === 'object' ? (student as any).extendedProfile : {};
+    const classTeacher = teacher?.fullName || String(custom.classTeacher || '');
+
+    return {
+      items: leaves.map((l) => {
+        const parts = String(l.reason || '').split(' | ');
+        const category = parts.length > 1 ? parts[0] : 'Leave Request';
+        const note = parts.length > 1 ? parts.slice(1).join(' | ') : l.reason;
+        return {
+          id: l.id,
+          studentId: l.studentId,
+          childName: student.fullName,
+          fromDate: l.fromDate,
+          toDate: l.toDate,
+          dates: l.fromDate === l.toDate ? l.fromDate : `${l.fromDate} to ${l.toDate}`,
+          category,
+          note,
+          status: l.status === 'APPROVED' && classTeacher ? `Approved by ${classTeacher}` : l.status,
+        };
+      }),
+    };
+  }
+
+  async getProfile(tenantId: string, studentId: string) {
+    const student = await this.prisma.saasStudent.findFirst({
+      where: { id: studentId, tenantId },
+    });
+    if (!student) {
+      throw new DomainError('NOT_FOUND', 'Student not found');
+    }
+    const teacher = await this.resolveSectionTeacher(tenantId, student.sectionId);
+    const custom = (student as any).extendedProfile && typeof (student as any).extendedProfile === 'object' ? (student as any).extendedProfile : {};
+    return {
+      id: student.id,
+      name: student.fullName,
+      className: student.className,
+      sectionName: student.sectionName,
+      rollNo: student.rollNo || '',
+      admissionNo: student.admissionNo,
+      dob: student.dob || '',
+      bloodGroup: student.bloodGroup || '',
+      house: String(custom.house || ''),
+      busRoute: String(custom.busRoute || ''),
+      classTeacher: teacher?.fullName || String(custom.classTeacher || ''),
+      teacherPhone: teacher?.phone || String(custom.teacherPhone || ''),
+    };
+  }
 
   async applyLeave(
     tenantId: string,
@@ -308,6 +554,7 @@ export class PortalService {
     }
 
     const leaveId = await this.idGen.nextId('SLE', tenantId);
+    const fullReason = dto.category ? `${dto.category} | ${dto.reason}` : dto.reason;
 
     const leave = await this.prisma.saasStudentLeave.create({
       data: {
@@ -317,7 +564,7 @@ export class PortalService {
         appliedBy: parentUserId,
         fromDate: dto.fromDate,
         toDate: dto.toDate,
-        reason: dto.reason,
+        reason: fullReason,
         status: 'PENDING',
       },
     });
@@ -330,7 +577,7 @@ export class PortalService {
         tenantId,
         type: 'STUDENT_LEAVE',
         title: `Student leave request: ${student.fullName}`,
-        description: `${dto.fromDate} to ${dto.toDate}: ${dto.reason}`,
+        description: `${dto.fromDate} to ${dto.toDate}: ${fullReason}`,
         requesterId: parentUserId,
         requesterName: 'Parent Guardian',
         status: 'PENDING',

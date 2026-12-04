@@ -10,6 +10,7 @@ import {
 import { AttendanceService } from './attendance.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { RequirePermission } from '../../common/decorators/permissions.decorator';
 import {
   StudentAttendanceGetQuerySchema,
   StudentAttendanceMarkSchema,
@@ -117,6 +118,18 @@ export class AttendanceController {
   ) {
     const dto = validate<StaffAttendanceCheckInDto>(StaffAttendanceCheckInSchema, body);
     return this.attendanceService.staffSelfCheckIn(user.tenantId, user.userId, dto);
+  }
+
+  @Get('/attendance/staff/me')
+  async getMyStaffAttendance(
+    @CurrentUser() user: CurrentUserPayload,
+    @Query('month') month?: string,
+  ) {
+    const roleKey = String(user?.roleKey || '').toUpperCase();
+    if (!user?.userId || !roleKey || roleKey === 'PARENT' || roleKey === 'STUDENT') {
+      throw new DomainError('FORBIDDEN', 'Staff portal access required');
+    }
+    return this.attendanceService.getMyStaffAttendance(user.tenantId, user.userId, month);
   }
 
   @Endpoint('ATT_STAFF_MONTHLY')

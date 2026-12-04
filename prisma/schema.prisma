@@ -102,6 +102,7 @@ model SchoolSubscription {
   plan                     Plan      @relation(fields: [planId], references: [id])
   school                   School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
+  @@index([schoolId])
   @@map("school_subscriptions")
 }
 
@@ -114,6 +115,7 @@ model TopUpPack {
   purchasedAt      DateTime @default(now()) @map("purchased_at")
   school           School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
+  @@index([schoolId])
   @@map("top_up_packs")
 }
 
@@ -151,6 +153,7 @@ model Admin {
   createdAt    DateTime @default(now()) @map("created_at")
   school       School   @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
+  @@index([schoolId])
   @@map("admins")
 }
 
@@ -215,6 +218,7 @@ model Guardian {
   student         Student       @relation(fields: [studentId], references: [id], onDelete: Cascade)
 
   @@unique([parentAccountId, studentId])
+  @@index([studentId])
   @@map("guardians")
 }
 
@@ -279,6 +283,7 @@ model Role {
   rolePermissions  RolePermission[]
   school           School?               @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
+  @@index([schoolId])
   @@map("roles")
 }
 
@@ -325,6 +330,7 @@ model AcademicYear {
   sections  Section[]
   studentAttendances StudentAttendance[]
 
+  @@index([schoolId])
   @@map("academic_years")
 }
 
@@ -362,6 +368,8 @@ model Section {
   school               School                  @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
   @@unique([gradeId, academicYearId, name])
+  @@index([schoolId])
+  @@index([classTeacherId])
   @@map("sections")
 }
 
@@ -415,6 +423,7 @@ model SectionSubjectTeacher {
   teacher   Teacher @relation(fields: [teacherId], references: [id], onDelete: Cascade)
 
   @@unique([sectionId, subjectId, teacherId])
+  @@index([teacherId])
   @@map("section_subject_teachers")
 }
 
@@ -468,6 +477,8 @@ model Enrollment {
   student    Student      @relation(fields: [studentId], references: [id], onDelete: Cascade)
   invoices   FeeInvoice[]
 
+  @@index([studentId])
+  @@index([sectionId])
   @@map("enrollments")
 }
 
@@ -507,6 +518,7 @@ model LateFeeSlab {
   effectiveTo     DateTime? @map("effective_to")
   school          School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
+  @@index([schoolId])
   @@map("late_fee_slabs")
 }
 
@@ -521,6 +533,7 @@ model BulkPaymentDiscountPolicy {
   grade              Grade?    @relation(fields: [gradeId], references: [id], onDelete: Cascade)
   school             School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
+  @@index([schoolId])
   @@map("bulk_payment_discount_policies")
 }
 
@@ -544,6 +557,7 @@ model FeeInvoice {
   allocations    PaymentAllocation[]
 
   @@unique([studentId, yearMonth])
+  @@index([enrollmentId])
   @@map("fee_invoices")
 }
 
@@ -572,6 +586,7 @@ model Payment {
   student           Student             @relation(fields: [studentId], references: [id], onDelete: Cascade)
   refunds           Refund[]
 
+  @@index([studentId])
   @@map("payments")
 }
 
@@ -623,6 +638,7 @@ model Broadcast {
   status          String    @default("PENDING") @db.VarChar(50)
   school          School    @relation(fields: [schoolId], references: [id], onDelete: Cascade)
 
+  @@index([schoolId])
   @@map("broadcasts")
 }
 
@@ -671,6 +687,11 @@ model StudentAttendance {
   subject             Subject?     @relation(fields: [subjectId], references: [id], onDelete: SetNull)
   recordedByTeacher   Teacher?     @relation("TeacherRecordedStudentAttendance", fields: [recordedByTeacherId], references: [id], onDelete: SetNull)
 
+  @@index([schoolId])
+  @@index([studentId])
+  @@index([sectionId])
+  @@index([recordedByTeacherId])
+  @@index([schoolId, sectionId, date])
   @@map("student_attendance")
 }
 
@@ -691,6 +712,7 @@ model StaffAttendance {
   teacher      Teacher   @relation("TeacherStaffAttendance", fields: [teacherId], references: [id], onDelete: Cascade)
 
   @@unique([schoolId, teacherId, date])
+  @@index([teacherId])
   @@map("staff_attendance")
 }
 
@@ -716,6 +738,8 @@ model MonthlyAttendanceLedger {
   section          Section  @relation(fields: [sectionId], references: [id], onDelete: Cascade)
 
   @@unique([studentId, yearMonth])
+  @@index([schoolId])
+  @@index([sectionId])
   @@map("monthly_attendance_ledgers")
 }
 
@@ -767,6 +791,7 @@ model AcademicSessionAuditLog {
   school      School          @relation(fields: [schoolId], references: [id], onDelete: Cascade)
   session     AcademicSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
+  @@index([schoolId])
   @@map("academic_session_audit_logs")
 }
 
@@ -971,6 +996,7 @@ model TwoFactorChallenge {
   createdAt  DateTime  @default(now()) @map("created_at")
 
   @@index([userId])
+  @@index([tenantId])
   @@map("two_factor_challenges")
 }
 
@@ -1058,6 +1084,8 @@ model AuditLog {
   tenant     Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
   @@index([tenantId])
+  @@index([tenantId, createdAt])
+  @@index([userId])
   @@map("audit_logs")
 }
 
@@ -1113,6 +1141,7 @@ model ClassSection {
 
   @@unique([classId, name])
   @@index([tenantId])
+  @@index([classTeacherId])
   @@map("class_sections")
 }
 
@@ -1203,6 +1232,8 @@ model SaasStudent {
 
   @@unique([tenantId, admissionNo])
   @@index([tenantId])
+  @@index([tenantId, status])
+  @@index([tenantId, classId, sectionId])
   @@index([classId, sectionId])
   @@map("saas_students")
 }
@@ -1233,6 +1264,8 @@ model SaasStaff {
 
   @@unique([tenantId, employeeCode])
   @@index([tenantId])
+  @@index([tenantId, status])
+  @@index([tenantId, userId])
   @@map("saas_staff")
 }
 
@@ -1565,6 +1598,7 @@ model SaasChatThread {
   createdAt      DateTime @default(now()) @map("created_at")
 
   @@index([tenantId])
+  @@index([studentId])
   @@map("saas_chat_threads")
 }
 
@@ -1671,6 +1705,7 @@ model SaasStudentEnrollment {
 
   @@index([tenantId, studentId])
   @@index([tenantId, sessionId, classId])
+  @@index([sectionId])
   @@map("saas_student_enrollments")
 }
 

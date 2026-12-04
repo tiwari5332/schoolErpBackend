@@ -3,6 +3,7 @@ import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
+import { assertTenantId } from '../../common/tenant-guard.util';
 import {
   PeriodsPutDto,
   TimetableByClassQueryDto,
@@ -51,6 +52,7 @@ export class TimetableService {
   // ----------------------------------------------------
 
   async getPeriods(tenantId: string) {
+    assertTenantId(tenantId);
     let periods = await this.prisma.saasPeriod.findMany({
       where: { tenantId },
       orderBy: { order: 'asc' },
@@ -79,6 +81,7 @@ export class TimetableService {
   }
 
   async replacePeriods(tenantId: string, dto: PeriodsPutDto) {
+    assertTenantId(tenantId);
     const workingDays = dto.workingDays || [1, 2, 3, 4, 5, 6];
 
     // Remove existing periods
@@ -121,6 +124,7 @@ export class TimetableService {
   // ----------------------------------------------------
 
   async getTimetableByClass(tenantId: string, query: TimetableByClassQueryDto) {
+    assertTenantId(tenantId);
     const { classId, sectionId } = query;
 
     const periodsRes = await this.getPeriods(tenantId);
@@ -136,14 +140,54 @@ export class TimetableService {
     };
   }
 
+  private async resolveStaffIdForUser(tenantId: string, targetUserId: string): Promise<string> {
+    let staff = await this.prisma.saasStaff.findFirst({
+      where: { tenantId, userId: targetUserId },
+    });
+    if (!staff && this.prisma.user) {
+      let user: any = null;
+      if (typeof this.prisma.user.findUnique === 'function') {
+        const found = await this.prisma.user.findUnique({ where: { id: targetUserId } });
+        if (found && (!found.tenantId || found.tenantId === tenantId)) {
+          user = found;
+        }
+      } else if (typeof this.prisma.user.findFirst === 'function') {
+        user = await this.prisma.user.findFirst({ where: { id: targetUserId, tenantId } });
+      }
+      if (user?.linkedStaffId) {
+        staff = await this.prisma.saasStaff.findFirst({
+          where: { id: user.linkedStaffId, tenantId },
+        });
+      }
+      if (!staff && user?.email) {
+        staff = await this.prisma.saasStaff.findFirst({
+          where: { tenantId, email: user.email },
+        });
+      }
+      if (!staff && user?.phone) {
+        staff = await this.prisma.saasStaff.findFirst({
+          where: { tenantId, phone: user.phone },
+        });
+      }
+    }
+    return staff ? staff.id : '';
+  }
+
   async getTimetableByTeacher(tenantId: string, userId: string, query: TimetableByTeacherQueryDto) {
+    assertTenantId(tenantId);
     let teacherId = query.staffId;
 
-    if (!teacherId) {
-      const staff = await this.prisma.saasStaff.findFirst({
-        where: { tenantId, userId },
+    if (teacherId && teacherId !== 'me') {
+      const byStaffId = await this.prisma.saasStaff.findFirst({
+        where: { tenantId, id: teacherId },
       });
-      teacherId = staff ? staff.id : '';
+      if (byStaffId) {
+        teacherId = byStaffId.id;
+      } else {
+        teacherId = await this.resolveStaffIdForUser(tenantId, teacherId);
+      }
+    } else {
+      teacherId = await this.resolveStaffIdForUser(tenantId, userId);
     }
 
     const periodsRes = await this.getPeriods(tenantId);
@@ -171,7 +215,16 @@ export class TimetableService {
   // ----------------------------------------------------
 
   async upsertEntry(tenantId: string, dto: TimetableEntryUpsertDto) {
+    assertTenantId(tenantId);
     const { classId, sectionId, dayOfWeek, periodId, subjectId, teacherId, room } = dto;
+
+    const teacher = await this.prisma.saasStaff.findFirst({
+      where: { id: teacherId, tenantId },
+    });
+    if (!teacher) {
+      throw new DomainError('NOT_FOUND', 'Teacher not found in this school');
+    }
+    const teacherName = teacher.fullName;
 
     // Check teacher conflict: Is this teacher already assigned to another class/section on the same day and period?
     const conflict = await this.prisma.saasTimetableEntry.findFirst({
@@ -196,13 +249,6 @@ export class TimetableService {
       where: { id: subjectId, tenantId },
     });
     if (subject) subjectName = subject.name;
-
-    // Resolve teacher name
-    let teacherName = 'Teacher';
-    const teacher = await this.prisma.saasStaff.findFirst({
-      where: { id: teacherId, tenantId },
-    });
-    if (teacher) teacherName = teacher.fullName;
 
     const existing = await this.prisma.saasTimetableEntry.findFirst({
       where: { tenantId, classId, sectionId, dayOfWeek, periodId },
@@ -243,6 +289,7 @@ export class TimetableService {
   }
 
   async deleteEntry(tenantId: string, entryId: string) {
+    assertTenantId(tenantId);
     const existing = await this.prisma.saasTimetableEntry.findFirst({
       where: { id: entryId, tenantId },
     });
@@ -260,6 +307,7 @@ export class TimetableService {
   // ----------------------------------------------------
 
   async assignSubstitute(tenantId: string, dto: TimetableSubstituteDto) {
+    assertTenantId(tenantId);
     const { date, entryId, substituteTeacherId, reason } = dto;
 
     const entry = await this.prisma.saasTimetableEntry.findFirst({
@@ -321,6 +369,7 @@ export class TimetableService {
   // ----------------------------------------------------
 
   async getFreeTeachers(tenantId: string, query: TimetableFreeTeachersQueryDto) {
+    assertTenantId(tenantId);
     const { dayOfWeek, periodId, date } = query;
 
     // Get all active staff

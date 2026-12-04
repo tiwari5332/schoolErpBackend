@@ -1,12 +1,17 @@
 import { z } from 'zod';
 
 export const LoginSchema = z.object({
-  identifier: z.string().min(1, 'Identifier (email or phone) is required'),
+  identifier: z.string().min(1, 'Identifier (email, phone, or employeeCode) is required'),
   password: z.string().min(1, 'Password is required'),
-  tenantId: z.string().optional(),
-  tenant_id: z.string().optional(),
-  id: z.string().optional(),
-  tenantSlug: z.string().optional(),
+  tenantId: z.string().nullable().optional(),
+  tenant_id: z.string().nullable().optional(),
+  schoolId: z.string().nullable().optional(),
+  id: z.string().nullable().optional(),
+  tenantSlug: z.string().nullable().optional(),
+  portal: z.string().nullable().optional(),
+  loginType: z.string().nullable().optional(),
+  role: z.string().nullable().optional(),
+  tenantFromHeader: z.boolean().optional(),
   rememberMe: z.boolean().optional(),
 });
 

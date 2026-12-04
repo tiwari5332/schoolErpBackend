@@ -70,11 +70,20 @@ try {
   } else {
     console.error('❌ Failed to parse environment:', err);
   }
-  // Fallback defaults for testing or bootstrap if critical vars present
+  // Fallback defaults ONLY for automated test runs (Vitest / NODE_ENV=test)
+  const isTestEnv = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
+  if (!isTestEnv) {
+    throw new Error(
+      'Missing or invalid required environment configuration (DATABASE_URL / JWT_SECRET). Refusing to start with insecure fallback defaults.',
+    );
+  }
   parsedConfig = EnvSchema.parse({
     ...process.env,
-    DATABASE_URL: process.env.DATABASE_URL || 'postgresql://localhost:5432/edutrio',
-    JWT_SECRET: process.env.JWT_SECRET || 'super_secret_jwt_key_school_erp_production_token_secret_32bytes_min!',
+    NODE_ENV: 'test',
+    DATABASE_URL: process.env.DATABASE_URL || 'postgresql://localhost:5432/edutrio_test',
+    JWT_SECRET:
+      process.env.JWT_SECRET ||
+      'vitest_ephemeral_test_secret_only_32_bytes_min_length',
   });
 }
 

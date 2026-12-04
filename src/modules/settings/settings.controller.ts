@@ -11,6 +11,7 @@ import {
 import { SettingsService } from './settings.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { RequirePermission } from '../../common/decorators/permissions.decorator';
 import {
   SchoolProfileUpdateSchema,
   PreferencesUpdateSchema,
@@ -71,6 +72,7 @@ export class SettingsController {
     return this.settingsService.updatePreferences(user.tenantId, dto);
   }
 
+  @RequirePermission('settings.manage')
   @Post('/settings/test-email')
   @HttpCode(HttpStatus.OK)
   async sendTestEmail(

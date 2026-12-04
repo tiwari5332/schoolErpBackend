@@ -12,8 +12,11 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { FastifyReply } from 'fastify';
+import { z } from 'zod';
 import { DocumentsService } from './documents.service';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { RequirePermission, RequireRole } from '../../common/decorators/permissions.decorator';
+import { sanitizeDownloadFileName } from '../../common/tenant-guard.util';
 import { DomainError } from '../../common/domain.error';
 import {
   DocumentTemplateCreateSchema,
@@ -22,6 +25,8 @@ import {
   DocumentTemplateCreateDto,
   DocumentTemplateUpdateDto,
 } from './documents.dto';
+
+const EmailRecipientSchema = z.string().trim().email().max(254);
 
 function validate<T>(schema: any, data: unknown): T {
   const result = schema.safeParse(data);
@@ -35,10 +40,21 @@ function validate<T>(schema: any, data: unknown): T {
   return result.data as T;
 }
 
+function validateOptionalEmail(email?: string): string | undefined {
+  if (!email) return undefined;
+  return validate<string>(EmailRecipientSchema, email);
+}
+
+const isPortalRole = (roleKey?: string) => {
+  const r = String(roleKey || '').toUpperCase();
+  return r === 'PARENT' || r === 'STUDENT';
+};
+
 @Controller()
 export class DocumentsController {
   constructor(private readonly documentsService: DocumentsService) {}
 
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'ACCOUNTANT', 'RECEPTIONIST', 'TEACHER')
   @Get('/documents/templates')
   async getTemplates(
     @CurrentUser() user: CurrentUserPayload,
@@ -48,6 +64,7 @@ export class DocumentsController {
     return this.documentsService.getTemplates(user.tenantId, parsed);
   }
 
+  @RequirePermission('settings.manage')
   @Post('/documents/templates')
   @HttpCode(HttpStatus.CREATED)
   async createTemplate(@CurrentUser() user: CurrentUserPayload, @Body() body: unknown) {
@@ -55,6 +72,7 @@ export class DocumentsController {
     return this.documentsService.createTemplate(user.tenantId, dto);
   }
 
+  @RequirePermission('settings.manage')
   @Put('/documents/templates/:templateId')
   async updateTemplate(
     @CurrentUser() user: CurrentUserPayload,
@@ -65,6 +83,7 @@ export class DocumentsController {
     return this.documentsService.updateTemplate(user.tenantId, templateId, dto);
   }
 
+  @RequirePermission('settings.manage')
   @Post('/documents/templates/:templateId/activate')
   @HttpCode(HttpStatus.OK)
   async activateTemplate(
@@ -74,6 +93,7 @@ export class DocumentsController {
     return this.documentsService.activateTemplate(user.tenantId, templateId);
   }
 
+  @RequirePermission('settings.manage')
   @Delete('/documents/templates/:templateId')
   async deleteTemplate(
     @CurrentUser() user: CurrentUserPayload,
@@ -84,6 +104,7 @@ export class DocumentsController {
 
   // ─── PDF DOWNLOAD ENDPOINTS ────────────────────────────────
 
+  @RequirePermission('fees.view')
   @Get('/documents/pdf/fee-receipt/:studentId')
   async downloadFeeReceiptPdf(
     @CurrentUser() user: CurrentUserPayload,
@@ -92,16 +113,20 @@ export class DocumentsController {
     @Query('templateId') templateId: string | undefined,
     @Res() reply: FastifyReply,
   ) {
+    await this.documentsService.assertStudentAccess(user.tenantId, user, studentId);
     const { buffer, fileName } = await this.documentsService.generateFeeReceiptPdf(user.tenantId, studentId, {
       paymentId,
       templateId,
     });
     reply
       .header('Content-Type', 'application/pdf')
-      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Disposition', `attachment; filename="${sanitizeDownloadFileName(fileName)}"`)
       .send(buffer);
   }
 
+  @RequirePermission('students.view')
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER', 'RECEPTIONIST')
   @Get('/documents/pdf/tc/:studentId')
   async downloadTcPdf(
     @CurrentUser() user: CurrentUserPayload,
@@ -120,10 +145,12 @@ export class DocumentsController {
     });
     reply
       .header('Content-Type', 'application/pdf')
-      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Disposition', `attachment; filename="${sanitizeDownloadFileName(fileName)}"`)
       .send(buffer);
   }
 
+  @RequirePermission('exams.view')
   @Get('/documents/pdf/report-card/:studentId')
   async downloadReportCardPdf(
     @CurrentUser() user: CurrentUserPayload,
@@ -135,8 +162,10 @@ export class DocumentsController {
     @Query('english') english: string | undefined,
     @Res() reply: FastifyReply,
   ) {
+    await this.documentsService.assertStudentAccess(user.tenantId, user, studentId);
+    // Never allow portal users to tamper grades via query parameters
     const adHocGrades =
-      math !== undefined || science !== undefined || english !== undefined
+      !isPortalRole(user.roleKey) && (math !== undefined || science !== undefined || english !== undefined)
         ? [
             { subject: 'Mathematics', maxMarks: 100, obtained: Number(math || 0), grade: Number(math || 0) >= 90 ? 'A' : Number(math || 0) >= 80 ? 'B' : 'C' },
             { subject: 'Science', maxMarks: 100, obtained: Number(science || 0), grade: Number(science || 0) >= 90 ? 'A' : Number(science || 0) >= 80 ? 'B' : 'C' },
@@ -151,10 +180,12 @@ export class DocumentsController {
     });
     reply
       .header('Content-Type', 'application/pdf')
-      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Disposition', `attachment; filename="${sanitizeDownloadFileName(fileName)}"`)
       .send(buffer);
   }
 
+  @RequirePermission('students.view')
   @Get('/documents/pdf/id-card/:studentId')
   async downloadIdCardPdf(
     @CurrentUser() user: CurrentUserPayload,
@@ -162,15 +193,18 @@ export class DocumentsController {
     @Query('templateId') templateId: string | undefined,
     @Res() reply: FastifyReply,
   ) {
+    await this.documentsService.assertStudentAccess(user.tenantId, user, studentId);
     const { buffer, fileName } = await this.documentsService.generateIdCardPdf(user.tenantId, studentId, {
       templateId,
     });
     reply
       .header('Content-Type', 'application/pdf')
-      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Disposition', `attachment; filename="${sanitizeDownloadFileName(fileName)}"`)
       .send(buffer);
   }
 
+  @RequirePermission('staff.view')
   @Get('/documents/pdf/staff-id-card/:staffId')
   async downloadStaffIdCardPdf(
     @CurrentUser() user: CurrentUserPayload,
@@ -183,12 +217,15 @@ export class DocumentsController {
     });
     reply
       .header('Content-Type', 'application/pdf')
-      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Disposition', `attachment; filename="${sanitizeDownloadFileName(fileName)}"`)
       .send(buffer);
   }
 
   // ─── EMAIL DOCUMENT ENDPOINTS ──────────────────────────────
 
+  @RequirePermission('fees.view')
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'ACCOUNTANT', 'RECEPTIONIST')
   @Post('/documents/email/fee-receipt/:studentId')
   @HttpCode(HttpStatus.OK)
   async emailFeeReceiptPdf(
@@ -199,10 +236,12 @@ export class DocumentsController {
     return this.documentsService.emailFeeReceiptPdf(user.tenantId, studentId, {
       paymentId: body.paymentId,
       templateId: body.templateId,
-      toEmail: body.toEmail,
+      toEmail: validateOptionalEmail(body.toEmail),
     });
   }
 
+  @RequirePermission('students.view')
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'RECEPTIONIST')
   @Post('/documents/email/tc/:studentId')
   @HttpCode(HttpStatus.OK)
   async emailTcPdf(
@@ -215,10 +254,12 @@ export class DocumentsController {
       reason: body.reason,
       tcNumber: body.tcNumber,
       templateId: body.templateId,
-      toEmail: body.toEmail,
+      toEmail: validateOptionalEmail(body.toEmail),
     });
   }
 
+  @RequirePermission('exams.view')
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER')
   @Post('/documents/email/report-card/:studentId')
   @HttpCode(HttpStatus.OK)
   async emailReportCardPdf(
@@ -238,11 +279,13 @@ export class DocumentsController {
     return this.documentsService.emailReportCardPdf(user.tenantId, studentId, {
       examId: body.examId,
       templateId: body.templateId,
-      toEmail: body.toEmail,
+      toEmail: validateOptionalEmail(body.toEmail),
       adHocGrades,
     });
   }
 
+  @RequirePermission('students.view')
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'RECEPTIONIST')
   @Post('/documents/email/id-card/:studentId')
   @HttpCode(HttpStatus.OK)
   async emailIdCardPdf(
@@ -252,10 +295,12 @@ export class DocumentsController {
   ) {
     return this.documentsService.emailIdCardPdf(user.tenantId, studentId, {
       templateId: body.templateId,
-      toEmail: body.toEmail,
+      toEmail: validateOptionalEmail(body.toEmail),
     });
   }
 
+  @RequirePermission('staff.view')
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL')
   @Post('/documents/email/staff-id-card/:staffId')
   @HttpCode(HttpStatus.OK)
   async emailStaffIdCardPdf(
@@ -265,7 +310,7 @@ export class DocumentsController {
   ) {
     return this.documentsService.emailStaffIdCardPdf(user.tenantId, staffId, {
       templateId: body.templateId,
-      toEmail: body.toEmail,
+      toEmail: validateOptionalEmail(body.toEmail),
     });
   }
 }

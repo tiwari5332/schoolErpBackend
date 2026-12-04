@@ -5,6 +5,7 @@ import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
+import { assertTenantId } from '../../common/tenant-guard.util';
 import {
   SchoolProfileUpdateDto,
   PreferencesUpdateDto,
@@ -48,6 +49,7 @@ export class SettingsService {
   // ----------------------------------------------------
 
   async getSchoolProfile(tenantId: string) {
+    assertTenantId(tenantId);
     const tenant = await this.prisma.tenant.findFirst({
       where: { id: tenantId },
     });
@@ -74,6 +76,7 @@ export class SettingsService {
   }
 
   async updateSchoolProfile(tenantId: string, dto: SchoolProfileUpdateDto) {
+    assertTenantId(tenantId);
     const tenant = await this.prisma.tenant.findFirst({
       where: { id: tenantId },
     });
@@ -102,14 +105,9 @@ export class SettingsService {
       logoUrl: updated.logoUrl,
       brandColor: updated.brandColor,
       board: updated.board,
-      udiseCode: updated.udiseCode ?? '09XXXXXXXX',
-      address: updated.address ?? {
-        line1: '123 Education Lane',
-        city: 'New Delhi',
-        state: 'Delhi',
-        pincode: '110001',
-      },
-      phone: updated.phone ?? '+919876543210',
+      udiseCode: updated.udiseCode ?? '',
+      address: updated.address ?? null,
+      phone: updated.phone ?? '',
       email: updated.email,
       timezone: updated.timezone,
       currency: updated.currency,

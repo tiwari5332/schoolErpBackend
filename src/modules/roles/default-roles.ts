@@ -99,6 +99,8 @@ export const DEFAULT_SYSTEM_ROLES: SystemRoleDefinition[] = [
       'students.view',
       'attendance.student.view',
       'attendance.student.mark',
+      'attendance.staff.view',
+      'attendance.staff.mark',
       'leave.apply',
       'academic.view',
       'timetable.view',

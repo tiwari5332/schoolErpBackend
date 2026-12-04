@@ -41,6 +41,9 @@ import { BulkModule } from './modules/bulk/bulk.module';
 import { SettingsModule } from './modules/settings/settings.module';
 import { PortalModule } from './modules/portal/portal.module';
 import { DocumentsModule } from './modules/documents/documents.module';
+import { HomeworkModule } from './modules/homework/homework.module';
+import { AiModule } from './modules/ai/ai.module';
+import { PtmModule } from './modules/ptm/ptm.module';
 
 @Module({
   imports: [
@@ -68,6 +71,9 @@ import { DocumentsModule } from './modules/documents/documents.module';
     SettingsModule,
     PortalModule,
     DocumentsModule,
+    HomeworkModule,
+    AiModule,
+    PtmModule,
   ],
   providers: [
     // Contract Coverage

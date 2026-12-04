@@ -1,0 +1,37 @@
+-- Safe, additive performance & multi-tenant index migration
+
+CREATE INDEX IF NOT EXISTS "school_subscriptions_school_id_idx" ON "school_subscriptions"("school_id");
+CREATE INDEX IF NOT EXISTS "top_up_packs_school_id_idx" ON "top_up_packs"("school_id");
+CREATE INDEX IF NOT EXISTS "admins_school_id_idx" ON "admins"("school_id");
+CREATE INDEX IF NOT EXISTS "guardians_student_id_idx" ON "guardians"("student_id");
+CREATE INDEX IF NOT EXISTS "roles_school_id_idx" ON "roles"("school_id");
+CREATE INDEX IF NOT EXISTS "academic_years_school_id_idx" ON "academic_years"("school_id");
+CREATE INDEX IF NOT EXISTS "sections_school_id_idx" ON "sections"("school_id");
+CREATE INDEX IF NOT EXISTS "sections_class_teacher_id_idx" ON "sections"("class_teacher_id");
+CREATE INDEX IF NOT EXISTS "section_subject_teachers_teacher_id_idx" ON "section_subject_teachers"("teacher_id");
+CREATE INDEX IF NOT EXISTS "enrollments_student_id_idx" ON "enrollments"("student_id");
+CREATE INDEX IF NOT EXISTS "enrollments_section_id_idx" ON "enrollments"("section_id");
+CREATE INDEX IF NOT EXISTS "late_fee_slabs_school_id_idx" ON "late_fee_slabs"("school_id");
+CREATE INDEX IF NOT EXISTS "bulk_payment_discount_policies_school_id_idx" ON "bulk_payment_discount_policies"("school_id");
+CREATE INDEX IF NOT EXISTS "fee_invoices_enrollment_id_idx" ON "fee_invoices"("enrollment_id");
+CREATE INDEX IF NOT EXISTS "payments_student_id_idx" ON "payments"("student_id");
+CREATE INDEX IF NOT EXISTS "broadcasts_school_id_idx" ON "broadcasts"("school_id");
+CREATE INDEX IF NOT EXISTS "student_attendance_school_id_idx" ON "student_attendance"("school_id");
+CREATE INDEX IF NOT EXISTS "student_attendance_student_id_idx" ON "student_attendance"("student_id");
+CREATE INDEX IF NOT EXISTS "student_attendance_section_id_idx" ON "student_attendance"("section_id");
+CREATE INDEX IF NOT EXISTS "student_attendance_recorded_by_teacher_id_idx" ON "student_attendance"("recorded_by_teacher_id");
+CREATE INDEX IF NOT EXISTS "student_attendance_school_id_section_id_date_idx" ON "student_attendance"("school_id", "section_id", "date");
+CREATE INDEX IF NOT EXISTS "staff_attendance_teacher_id_idx" ON "staff_attendance"("teacher_id");
+CREATE INDEX IF NOT EXISTS "monthly_attendance_ledgers_school_id_idx" ON "monthly_attendance_ledgers"("school_id");
+CREATE INDEX IF NOT EXISTS "monthly_attendance_ledgers_section_id_idx" ON "monthly_attendance_ledgers"("section_id");
+CREATE INDEX IF NOT EXISTS "academic_session_audit_logs_school_id_idx" ON "academic_session_audit_logs"("school_id");
+CREATE INDEX IF NOT EXISTS "two_factor_challenges_tenant_id_idx" ON "two_factor_challenges"("tenant_id");
+CREATE INDEX IF NOT EXISTS "audit_logs_tenant_id_created_at_idx" ON "audit_logs"("tenant_id", "created_at");
+CREATE INDEX IF NOT EXISTS "audit_logs_user_id_idx" ON "audit_logs"("user_id");
+CREATE INDEX IF NOT EXISTS "class_sections_class_teacher_id_idx" ON "class_sections"("class_teacher_id");
+CREATE INDEX IF NOT EXISTS "saas_students_tenant_id_status_idx" ON "saas_students"("tenant_id", "status");
+CREATE INDEX IF NOT EXISTS "saas_students_tenant_id_class_id_section_id_idx" ON "saas_students"("tenant_id", "class_id", "section_id");
+CREATE INDEX IF NOT EXISTS "saas_staff_tenant_id_status_idx" ON "saas_staff"("tenant_id", "status");
+CREATE INDEX IF NOT EXISTS "saas_staff_tenant_id_user_id_idx" ON "saas_staff"("tenant_id", "user_id");
+CREATE INDEX IF NOT EXISTS "saas_chat_threads_student_id_idx" ON "saas_chat_threads"("student_id");
+CREATE INDEX IF NOT EXISTS "saas_student_enrollments_section_id_idx" ON "saas_student_enrollments"("section_id");

@@ -117,30 +117,39 @@ export class ExamsService {
 
     const papers: any[] = [];
     if (dto.papers && dto.papers.length > 0) {
-      for (const p of dto.papers) {
-        let subjectName = 'Subject';
-        const subj = await this.prisma.schoolSubject.findFirst({
-          where: { id: p.subjectId, tenantId },
-        });
-        if (subj) subjectName = subj.name;
+      const uniqueSubjIds = Array.from(new Set(dto.papers.map((p) => p.subjectId)));
+      const subjRows = await Promise.all(
+        uniqueSubjIds.map((subjectId) =>
+          this.prisma.schoolSubject.findFirst({ where: { id: subjectId, tenantId } }),
+        ),
+      );
+      const subjMap = new Map(
+        subjRows.filter(Boolean).map((s: any) => [s.id, s.name]),
+      );
 
-        const pprId = await this.idGen.nextId('PPR', tenantId);
-        const paper = await this.prisma.saasExamPaper.create({
-          data: {
-            id: pprId,
-            tenantId,
-            examId,
-            classId: p.classId,
-            subjectId: p.subjectId,
-            subjectName,
-            date: p.date,
-            startTime: p.startTime,
-            endTime: p.endTime,
-            maxMarks: p.maxMarks,
-            passMarks: p.passMarks,
-            room: p.room || null,
-          },
-        });
+      const createdPapers = await Promise.all(
+        dto.papers.map(async (p) => {
+          const subjectName = subjMap.get(p.subjectId) || 'Subject';
+          const pprId = await this.idGen.nextId('PPR', tenantId);
+          return this.prisma.saasExamPaper.create({
+            data: {
+              id: pprId,
+              tenantId,
+              examId,
+              classId: p.classId,
+              subjectId: p.subjectId,
+              subjectName,
+              date: p.date,
+              startTime: p.startTime,
+              endTime: p.endTime,
+              maxMarks: p.maxMarks,
+              passMarks: p.passMarks,
+              room: p.room || null,
+            },
+          });
+        }),
+      );
+      for (const paper of createdPapers) {
         papers.push(this.formatPaper(paper));
       }
     }
@@ -210,31 +219,38 @@ export class ExamsService {
         where: { tenantId, examId },
       });
 
-      for (const p of dto.papers) {
-        let subjectName = 'Subject';
-        const subj = await this.prisma.schoolSubject.findFirst({
-          where: { id: p.subjectId, tenantId },
-        });
-        if (subj) subjectName = subj.name;
+      const uniqueSubjIds = Array.from(new Set(dto.papers.map((p) => p.subjectId)));
+      const subjRows = await Promise.all(
+        uniqueSubjIds.map((subjectId) =>
+          this.prisma.schoolSubject.findFirst({ where: { id: subjectId, tenantId } }),
+        ),
+      );
+      const subjMap = new Map(
+        subjRows.filter(Boolean).map((s: any) => [s.id, s.name]),
+      );
 
-        const pprId = await this.idGen.nextId('PPR', tenantId);
-        await this.prisma.saasExamPaper.create({
-          data: {
-            id: pprId,
-            tenantId,
-            examId,
-            classId: p.classId,
-            subjectId: p.subjectId,
-            subjectName,
-            date: p.date,
-            startTime: p.startTime,
-            endTime: p.endTime,
-            maxMarks: p.maxMarks,
-            passMarks: p.passMarks,
-            room: p.room || null,
-          },
-        });
-      }
+      await Promise.all(
+        dto.papers.map(async (p) => {
+          const subjectName = subjMap.get(p.subjectId) || 'Subject';
+          const pprId = await this.idGen.nextId('PPR', tenantId);
+          return this.prisma.saasExamPaper.create({
+            data: {
+              id: pprId,
+              tenantId,
+              examId,
+              classId: p.classId,
+              subjectId: p.subjectId,
+              subjectName,
+              date: p.date,
+              startTime: p.startTime,
+              endTime: p.endTime,
+              maxMarks: p.maxMarks,
+              passMarks: p.passMarks,
+              room: p.room || null,
+            },
+          });
+        }),
+      );
     }
 
     const papers = await this.prisma.saasExamPaper.findMany({
@@ -326,19 +342,24 @@ export class ExamsService {
     const paperId = paper ? paper.id : `ppr_${subjectId}`;
     const maxMarks = paper ? paper.maxMarks : 100;
 
-    let saved = 0;
+    const existingMarks = await this.prisma.saasExamMarks.findMany({
+      where: { tenantId, examId, classId, subjectId },
+    });
+    const existingByStudent = new Map(
+      existingMarks
+        .filter((m) => !m.paperId || m.paperId === paperId)
+        .map((m) => [m.studentId, m]),
+    );
+    const markedAt = new Date();
 
-    for (const row of rows) {
+    const writes = rows.map(async (row) => {
       let grade: string | null = null;
       if (row.marks !== null && row.marks !== undefined && !row.isAbsent) {
         const percent = (row.marks / maxMarks) * 100;
         grade = this.calculateGrade(percent);
       }
 
-      const existing = await this.prisma.saasExamMarks.findFirst({
-        where: { tenantId, examId, paperId, studentId: row.studentId },
-      });
-
+      const existing = existingByStudent.get(row.studentId);
       if (existing) {
         await this.prisma.saasExamMarks.update({
           where: { id: existing.id },
@@ -348,7 +369,7 @@ export class ExamsService {
             grade,
             remark: row.remark || null,
             markedBy: userId,
-            markedAt: new Date(),
+            markedAt,
           },
         });
       } else {
@@ -368,12 +389,14 @@ export class ExamsService {
             grade,
             remark: row.remark || null,
             markedBy: userId,
-            markedAt: new Date(),
+            markedAt,
           },
         });
       }
-      saved++;
-    }
+    });
+
+    await Promise.all(writes);
+    const saved = rows.length;
 
     return { saved };
   }

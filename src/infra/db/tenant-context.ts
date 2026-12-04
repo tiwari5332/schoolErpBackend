@@ -16,6 +16,10 @@ export class TenantContext {
     return asyncLocalStorage.run(context, fn);
   }
 
+  static enter(context: TenantSessionContext): void {
+    asyncLocalStorage.enterWith(context);
+  }
+
   static get(): TenantSessionContext | undefined {
     return asyncLocalStorage.getStore();
   }

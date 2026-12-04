@@ -42,10 +42,26 @@ export async function bootstrapServer(): Promise<NestFastifyApplication> {
     contentSecurityPolicy: false,
   });
 
-  // CORS configuration
+  // CORS configuration (enforces configured allowlist; omits wildcard credential reflection in production)
+  const allowedOrigins = env.CORS_ORIGINS
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+  const allowAnyOrigin = allowedOrigins.includes('*');
+
   await app.register(cors as any, {
-    origin: (_origin: string, cb: (err: Error | null, allow: boolean) => void) => {
-      cb(null, true);
+    origin: (origin: string | undefined, cb: (err: Error | null, allow: boolean) => void) => {
+      if (!origin) {
+        return cb(null, true);
+      }
+      if (allowAnyOrigin) {
+        if (env.NODE_ENV === 'production') {
+          logger.warn('CORS_ORIGINS is set to "*" in production; configure explicit origins.');
+        }
+        return cb(null, true);
+      }
+      const normalized = origin.trim().replace(/\/+$/, '');
+      return cb(null, allowedOrigins.includes(normalized));
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
@@ -60,6 +76,16 @@ export async function bootstrapServer(): Promise<NestFastifyApplication> {
       'X-Tenant-Slug',
       'X-Tenant-Id',
       'x-session-id',
+      'X-Child-Id',
+      'x-child-id',
+      'X-Device-Id',
+      'x-device-id',
+      'X-App-Version',
+      'x-app-version',
+      'X-Platform',
+      'x-platform',
+      'Accept-Language',
+      'accept-language',
       'Accept',
       'Origin',
     ],

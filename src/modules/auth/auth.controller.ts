@@ -14,6 +14,7 @@ import { AuthService } from './auth.service';
 import { TwoFactorService } from './two-factor.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { RequireRole } from '../../common/decorators/permissions.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import {
   LoginSchema,
@@ -96,11 +97,26 @@ export class AuthController {
     @Headers('x-tenant-slug') headerTenantSlug?: string,
   ) {
     const raw: any = typeof body === 'object' && body !== null ? { ...body } : {};
-    if (!raw.tenantId && !raw.tenant_id && !raw.id && headerTenantId) {
-      raw.tenantId = headerTenantId;
-    }
-    if (!raw.tenantSlug && headerTenantSlug) {
-      raw.tenantSlug = headerTenantSlug;
+    const portalHint = String(raw.portal || raw.loginType || raw.role || '').trim().toUpperCase();
+    const isParentOrStudentPortal = portalHint === 'PARENT' || portalHint === 'STUDENT';
+
+    if (isParentOrStudentPortal) {
+      delete raw.tenantId;
+      delete raw.tenant_id;
+      delete raw.schoolId;
+      delete raw.id;
+      delete raw.tenantSlug;
+    } else {
+      const hasBodyTenant = Boolean(raw.tenantId || raw.tenant_id || raw.schoolId || raw.id || raw.tenantSlug);
+      if (!raw.tenantId && !raw.tenant_id && !raw.schoolId && !raw.id && headerTenantId) {
+        raw.tenantId = headerTenantId;
+      }
+      if (!raw.tenantSlug && headerTenantSlug) {
+        raw.tenantSlug = headerTenantSlug;
+      }
+      if (!hasBodyTenant && (headerTenantId || headerTenantSlug)) {
+        raw.tenantFromHeader = true;
+      }
     }
     const dto = validate<LoginDto>(LoginSchema, raw);
     return this.authService.login(dto);
@@ -115,6 +131,60 @@ export class AuthController {
     @Headers('x-tenant-slug') headerTenantSlug?: string,
   ) {
     return this.login(body, headerTenantId, headerTenantSlug);
+  }
+
+  @Public()
+  @Post('/auth/teacher/login')
+  @HttpCode(HttpStatus.OK)
+  async teacherLogin(
+    @Body() body: unknown,
+    @Headers('x-tenant-id') headerTenantId?: string,
+    @Headers('x-tenant-slug') headerTenantSlug?: string,
+  ) {
+    const raw: any = typeof body === 'object' && body !== null ? { ...body } : {};
+    const hasBodyTenant = Boolean(raw.tenantId || raw.tenant_id || raw.schoolId || raw.id || raw.tenantSlug);
+    if (!raw.tenantId && !raw.tenant_id && !raw.schoolId && !raw.id && headerTenantId) {
+      raw.tenantId = headerTenantId;
+    }
+    if (!raw.tenantSlug && headerTenantSlug) {
+      raw.tenantSlug = headerTenantSlug;
+    }
+    if (!hasBodyTenant && (headerTenantId || headerTenantSlug)) {
+      raw.tenantFromHeader = true;
+    }
+    const dto = validate<LoginDto>(LoginSchema, { ...raw, portal: 'TEACHER' });
+    return this.authService.login(dto);
+  }
+
+  @Public()
+  @Post('/teacher/login')
+  @HttpCode(HttpStatus.OK)
+  async teacherLoginAlias(
+    @Body() body: unknown,
+    @Headers('x-tenant-id') headerTenantId?: string,
+    @Headers('x-tenant-slug') headerTenantSlug?: string,
+  ) {
+    return this.teacherLogin(body, headerTenantId, headerTenantSlug);
+  }
+
+  @Public()
+  @Post('/auth/parent/login')
+  @HttpCode(HttpStatus.OK)
+  async parentLogin(@Body() body: unknown) {
+    const raw: any = typeof body === 'object' && body !== null ? { ...body } : {};
+    delete raw.tenantId;
+    delete raw.tenant_id;
+    delete raw.id;
+    delete raw.tenantSlug;
+    const dto = validate<LoginDto>(LoginSchema, { ...raw, portal: 'PARENT' });
+    return this.authService.login(dto);
+  }
+
+  @Public()
+  @Post('/parent/login')
+  @HttpCode(HttpStatus.OK)
+  async parentLoginAlias(@Body() body: unknown) {
+    return this.parentLogin(body);
   }
 
   @Public()
@@ -304,6 +374,7 @@ export class AuthController {
     return this.twoFactorService.listRecoveryRequests(user);
   }
 
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN')
   @Post('/auth/2fa/recovery-requests/:id/decision')
   @HttpCode(HttpStatus.OK)
   async decideRecoveryRequest(
