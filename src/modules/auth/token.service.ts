@@ -31,7 +31,7 @@ export class TokenService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly idGen: IdGenerator,
-  ) {}
+  ) { }
 
   private hashToken(token: string): string {
     return crypto.createHash('sha256').update(token).digest('hex');
@@ -53,7 +53,7 @@ export class TokenService {
         twoFactorVerified: user.twoFactorVerified ?? true,
       },
       env.JWT_SECRET,
-      { expiresIn: '15m' },
+      { expiresIn: '60m' },
     );
   }
 

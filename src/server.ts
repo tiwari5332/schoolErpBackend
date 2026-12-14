@@ -24,7 +24,7 @@ export async function bootstrapServer(): Promise<NestFastifyApplication> {
 
   const fastifyAdapter = new FastifyAdapter({
     logger: env.NODE_ENV === 'development',
-    bodyLimit: 1048576, // 1 MB JSON limit
+    bodyLimit: 8 * 1024 * 1024, // 8 MB JSON limit (supports base64 attachments up to 5 MB raw)
   });
 
   const app = await NestFactory.create<NestFastifyApplication>(

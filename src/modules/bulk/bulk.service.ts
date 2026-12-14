@@ -4,6 +4,7 @@ import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
+import { assertTenantId } from '../../common/tenant-guard.util';
 import { BulkUploadDto, BulkHistoryQueryDto } from './dto/bulk.dto';
 
 export const BULK_TEMPLATES: Record<string, { headers: string[]; sampleRow: string[] }> = {
@@ -37,8 +38,34 @@ export class BulkService {
     private readonly idGen: IdGenerator,
   ) {}
 
-  async getTemplate(entity: string) {
+  private assertBulkEntityPermission(
+    actor: { roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean } | undefined,
+    entity: string,
+  ) {
+    if (!actor) return;
+    const roleKey = String(actor.roleKey || '').toUpperCase();
+    if (actor.isPlatformOwner || roleKey === 'PLATFORM_OWNER' || roleKey === 'SUPER_ADMIN') {
+      return;
+    }
+    const permissions = Array.isArray(actor.permissions) ? actor.permissions : [];
+    const normalizedEntity = String(entity || '').trim().toUpperCase();
+    if (normalizedEntity === 'STAFF') {
+      if (!permissions.includes('staff.import')) {
+        throw new DomainError('FORBIDDEN', "Missing required permission: 'staff.import'");
+      }
+      return;
+    }
+    if (!permissions.includes('students.import')) {
+      throw new DomainError('FORBIDDEN', "Missing required permission: 'students.import'");
+    }
+  }
+
+  async getTemplate(
+    entity: string,
+    actor?: { roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean },
+  ) {
     const key = entity.toUpperCase();
+    this.assertBulkEntityPermission(actor, key);
     const tmpl = BULK_TEMPLATES[key] || BULK_TEMPLATES.STUDENTS;
 
     const csvContent = `${tmpl.headers.join(',')}\n${tmpl.sampleRow.join(',')}`;
@@ -52,7 +79,14 @@ export class BulkService {
     };
   }
 
-  async upload(tenantId: string, userId: string, dto: BulkUploadDto) {
+  async upload(
+    tenantId: string,
+    userId: string,
+    dto: BulkUploadDto,
+    actor?: { roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean },
+  ) {
+    assertTenantId(tenantId);
+    this.assertBulkEntityPermission(actor, dto.entity);
     const importId = await this.idGen.nextId('IMP', tenantId);
     const rows = Array.isArray(dto.rows) ? dto.rows : [];
 
@@ -87,13 +121,19 @@ export class BulkService {
     };
   }
 
-  async getImport(tenantId: string, importId: string) {
+  async getImport(
+    tenantId: string,
+    importId: string,
+    actor?: { roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean },
+  ) {
+    assertTenantId(tenantId);
     const bulkImport = await this.prisma.saasBulkImport.findFirst({
       where: { id: importId, tenantId },
     });
     if (!bulkImport) {
       throw new DomainError('NOT_FOUND', 'Import job not found');
     }
+    this.assertBulkEntityPermission(actor, bulkImport.entity);
 
     return {
       id: bulkImport.id,
@@ -107,13 +147,19 @@ export class BulkService {
     };
   }
 
-  async getRows(tenantId: string, importId: string) {
+  async getRows(
+    tenantId: string,
+    importId: string,
+    actor?: { roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean },
+  ) {
+    assertTenantId(tenantId);
     const bulkImport = await this.prisma.saasBulkImport.findFirst({
       where: { id: importId, tenantId },
     });
     if (!bulkImport) {
       throw new DomainError('NOT_FOUND', 'Import job not found');
     }
+    this.assertBulkEntityPermission(actor, bulkImport.entity);
 
     return {
       items: Array.isArray(bulkImport.previewRows) ? bulkImport.previewRows : [],
@@ -122,13 +168,19 @@ export class BulkService {
     };
   }
 
-  async commitImport(tenantId: string, importId: string) {
+  async commitImport(
+    tenantId: string,
+    importId: string,
+    actor?: { roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean },
+  ) {
+    assertTenantId(tenantId);
     const bulkImport = await this.prisma.saasBulkImport.findFirst({
       where: { id: importId, tenantId },
     });
     if (!bulkImport) {
       throw new DomainError('NOT_FOUND', 'Import job not found');
     }
+    this.assertBulkEntityPermission(actor, bulkImport.entity);
 
     const rawRows = Array.isArray(bulkImport.previewRows) ? (bulkImport.previewRows as any[]) : [];
     const validRows = rawRows.filter((r) => r && r.isValid !== false);
@@ -245,13 +297,19 @@ export class BulkService {
     };
   }
 
-  async getErrorReport(tenantId: string, importId: string) {
+  async getErrorReport(
+    tenantId: string,
+    importId: string,
+    actor?: { roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean },
+  ) {
+    assertTenantId(tenantId);
     const bulkImport = await this.prisma.saasBulkImport.findFirst({
       where: { id: importId, tenantId },
     });
     if (!bulkImport) {
       throw new DomainError('NOT_FOUND', 'Import job not found');
     }
+    this.assertBulkEntityPermission(actor, bulkImport.entity);
 
     return {
       downloadUrl: `/api/bulk/imports/${importId}/errors`,
@@ -259,13 +317,19 @@ export class BulkService {
     };
   }
 
-  async cancelImport(tenantId: string, importId: string) {
+  async cancelImport(
+    tenantId: string,
+    importId: string,
+    actor?: { roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean },
+  ) {
+    assertTenantId(tenantId);
     const bulkImport = await this.prisma.saasBulkImport.findFirst({
       where: { id: importId, tenantId },
     });
     if (!bulkImport) {
       throw new DomainError('NOT_FOUND', 'Import job not found');
     }
+    this.assertBulkEntityPermission(actor, bulkImport.entity);
 
     await this.prisma.saasBulkImport.update({
       where: { id: importId },
@@ -273,18 +337,43 @@ export class BulkService {
     });
   }
 
-  async getHistory(tenantId: string, query: BulkHistoryQueryDto) {
+  async getHistory(
+    tenantId: string,
+    query: BulkHistoryQueryDto,
+    actor?: { roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean },
+  ) {
+    assertTenantId(tenantId);
     const { page, pageSize } = query;
     const skip = (page - 1) * pageSize;
 
+    const where: any = { tenantId };
+    if (actor) {
+      const roleKey = String(actor.roleKey || '').toUpperCase();
+      const isSuper =
+        Boolean(actor.isPlatformOwner) || roleKey === 'PLATFORM_OWNER' || roleKey === 'SUPER_ADMIN';
+      if (!isSuper) {
+        const permissions = Array.isArray(actor.permissions) ? actor.permissions : [];
+        const canStudents = permissions.includes('students.import');
+        const canStaff = permissions.includes('staff.import');
+        if (!canStudents && !canStaff) {
+          throw new DomainError('FORBIDDEN', 'Missing required import permission');
+        }
+        if (canStaff && !canStudents) {
+          where.entity = 'STAFF';
+        } else if (canStudents && !canStaff) {
+          where.entity = { not: 'STAFF' };
+        }
+      }
+    }
+
     const [imports, total] = await Promise.all([
       this.prisma.saasBulkImport.findMany({
-        where: { tenantId },
+        where,
         orderBy: { createdAt: 'desc' },
         skip,
         take: pageSize,
       }),
-      this.prisma.saasBulkImport.count({ where: { tenantId } }),
+      this.prisma.saasBulkImport.count({ where }),
     ]);
 
     return {

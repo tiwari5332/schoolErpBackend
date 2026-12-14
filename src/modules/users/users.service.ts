@@ -156,7 +156,7 @@ export class UsersService {
 
       await tx.userInvite.create({
         data: {
-          id: this.idGen.generate('INV'),
+          id: `inv_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
           tenantId,
           email: dto.email,
           name: dto.name,
@@ -270,7 +270,7 @@ export class UsersService {
 
     await this.prisma.passwordReset.create({
       data: {
-        id: this.idGen.generate('PWR'),
+        id: `pwr_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
         userId: user.id,
         tokenHash,
         expiresAt,

@@ -1,4 +1,5 @@
 import { Injectable, Optional } from '@nestjs/common';
+import crypto from 'crypto';
 import { PrismaService } from '../infra/db/prisma.service';
 
 export type IdPrefix =
@@ -217,14 +218,11 @@ export class IdGenerator {
   static create(prefix?: IdPrefix | string, readableHint?: string): string {
     const entity = normalizeEntityCode(prefix);
     const hint = sanitizeHint(readableHint, 8);
-    const bucket = hint ? `${hint}_${entity}` : entity;
-    const nextSeq = (counters.get(bucket) || 0) + 1;
-    counters.set(bucket, nextSeq);
-    const seqStr = String(nextSeq).padStart(4, '0');
+    const suffix = crypto.randomBytes(6).toString('hex').toUpperCase();
 
     if (hint) {
-      return `${hint}-${entity}-${seqStr}`.slice(0, 60);
+      return `${hint}-${entity}-${suffix}`.slice(0, 60);
     }
-    return `${entity}-${seqStr}`.slice(0, 60);
+    return `${entity}-${suffix}`.slice(0, 60);
   }
 }

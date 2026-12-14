@@ -54,12 +54,14 @@ const isPortalRole = (roleKey?: string) => {
 export class DocumentsController {
   constructor(private readonly documentsService: DocumentsService) {}
 
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'ACCOUNTANT', 'RECEPTIONIST', 'TEACHER')
   @Get('/documents/templates')
   async getTemplates(
     @CurrentUser() user: CurrentUserPayload,
     @Query('docType') docType?: string,
   ) {
+    if (!user?.userId || !user?.roleKey || isPortalRole(user.roleKey)) {
+      throw new DomainError('FORBIDDEN', 'Staff or admin portal access required');
+    }
     const parsed = docType ? DocumentTypeEnum.safeParse(docType).data : undefined;
     return this.documentsService.getTemplates(user.tenantId, parsed);
   }
@@ -300,7 +302,6 @@ export class DocumentsController {
   }
 
   @RequirePermission('staff.view')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL')
   @Post('/documents/email/staff-id-card/:staffId')
   @HttpCode(HttpStatus.OK)
   async emailStaffIdCardPdf(

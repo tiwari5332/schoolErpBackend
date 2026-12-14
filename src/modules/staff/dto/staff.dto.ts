@@ -199,6 +199,27 @@ export const PayrollQuerySchema = z.object({
 
 export type PayrollQueryDto = z.infer<typeof PayrollQuerySchema>;
 
+const emptyToUndefined = (v: unknown) =>
+  typeof v === 'string' && v.trim() === '' ? undefined : typeof v === 'string' ? v.trim() : v;
+
+export const MyPayslipsQuerySchema = z.object({
+  year: z.preprocess(
+    emptyToUndefined,
+    z.string().regex(/^\d{4}$/, 'year must be YYYY').optional(),
+  ),
+  month: z.preprocess(
+    emptyToUndefined,
+    z
+      .union([
+        z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'month must be YYYY-MM or 1..12'),
+        z.string().regex(/^(0?[1-9]|1[0-2])$/, 'month must be YYYY-MM or 1..12'),
+      ])
+      .optional(),
+  ),
+});
+
+export type MyPayslipsQueryDto = z.infer<typeof MyPayslipsQuerySchema>;
+
 export const PayrollGenerateSchema = z.object({
   month: z.string().regex(/^\d{4}-\d{2}$/, 'month must be YYYY-MM'),
   staffId: z.string().optional(),

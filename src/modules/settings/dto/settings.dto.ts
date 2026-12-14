@@ -1,5 +1,17 @@
 import { z } from 'zod';
 
+const optionalNullableCoordinate = (min: number, max: number) =>
+  z.preprocess((val) => {
+    if (val === undefined || val === null) return val;
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (trimmed === '') return null;
+      const num = Number(trimmed);
+      return Number.isNaN(num) ? val : num;
+    }
+    return val;
+  }, z.number().finite().min(min).max(max).nullable().optional());
+
 export const SchoolProfileUpdateSchema = z.object({
   name: z.string().optional(),
   board: z.string().optional(),
@@ -10,6 +22,9 @@ export const SchoolProfileUpdateSchema = z.object({
   phone: z.string().optional(),
   email: z.string().email().optional(),
   website: z.string().optional(),
+  campusLat: optionalNullableCoordinate(-90, 90),
+  campusLng: optionalNullableCoordinate(-180, 180),
+  geofenceRadiusMeters: z.coerce.number().int().min(10).max(5000).optional(),
 });
 
 export type SchoolProfileUpdateDto = z.infer<typeof SchoolProfileUpdateSchema>;
@@ -42,6 +57,9 @@ export const PreferencesUpdateSchema = z.object({
   smtpFrom: z.string().optional(),
   defaultChannels: z.array(z.string()).optional(),
   workingDays: z.array(z.number()).optional(),
+  campusLat: optionalNullableCoordinate(-90, 90),
+  campusLng: optionalNullableCoordinate(-180, 180),
+  geofenceRadiusMeters: z.coerce.number().int().min(10).max(5000).optional(),
 });
 
 export type PreferencesUpdateDto = z.infer<typeof PreferencesUpdateSchema>;

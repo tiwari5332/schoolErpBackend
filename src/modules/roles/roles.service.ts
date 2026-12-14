@@ -1,9 +1,10 @@
 import { Injectable } from '@nestjs/common';
+import crypto from 'crypto';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
 import { RoleCreateDto, RoleUpdateDto } from './dto/roles.dto';
-import { ALL_PERMISSIONS } from './default-roles';
+import { ALL_PERMISSIONS, DEFAULT_SYSTEM_ROLES } from './default-roles';
 
 export const PERMISSION_GROUPS_CATALOG = [
   {
@@ -31,6 +32,15 @@ export const PERMISSION_GROUPS_CATALOG = [
       { key: 'staff.update', label: 'Update Staff' },
       { key: 'staff.delete', label: 'Delete Staff' },
       { key: 'staff.import', label: 'Bulk Import Staff' },
+    ],
+  },
+  {
+    module: 'Payroll & HR',
+    permissions: [
+      { key: 'payroll.view', label: 'View Payroll & Compensation' },
+      { key: 'payroll.generate', label: 'Generate Monthly Payroll' },
+      { key: 'payroll.pay', label: 'Mark Payroll as Paid' },
+      { key: 'hr.settings.manage', label: 'Manage HR Settings & Templates' },
     ],
   },
   {
@@ -115,12 +125,66 @@ export class RolesService {
   }
 
   async getRoles(tenantId: string) {
-    const roles = await this.prisma.tenantRole.findMany({
+    let roles = await this.prisma.tenantRole.findMany({
       where: {
         OR: [{ tenantId }, { tenantId: null }],
       },
       orderBy: [{ isSystem: 'desc' }, { name: 'asc' }],
     });
+
+    // Lazily ensure HR_MANAGER and untouched default system role permissions exist for pre-existing tenants
+    if (tenantId && roles.some((r) => r.tenantId === tenantId && r.isSystem)) {
+      const existingByKey = new Map(roles.map((r) => [String(r.key || '').toUpperCase(), r]));
+      const hrRoleDef = DEFAULT_SYSTEM_ROLES.find((def) => def.key === 'HR_MANAGER');
+      if (hrRoleDef && !existingByKey.has('HR_MANAGER') && typeof this.prisma.tenantRole?.create === 'function') {
+        try {
+          const roleId = await this.idGen.nextId('ROL', tenantId);
+          const created = await this.prisma.tenantRole.create({
+            data: {
+              id: roleId,
+              tenantId,
+              key: hrRoleDef.key,
+              name: hrRoleDef.name,
+              description: hrRoleDef.description,
+              isSystem: hrRoleDef.isSystem,
+              permissions: hrRoleDef.permissions,
+            },
+          });
+          roles = [...roles, created];
+          existingByKey.set('HR_MANAGER', created);
+        } catch {
+          // Ignore concurrent creation race or mock constraints
+        }
+      }
+
+      if (typeof this.prisma.tenantRole?.update === 'function') {
+        const defaultMap = new Map(DEFAULT_SYSTEM_ROLES.map((d) => [d.key, d.permissions]));
+        for (let i = 0; i < roles.length; i++) {
+          const r = roles[i];
+          const key = String(r.key || '').toUpperCase();
+          const defaultPerms = defaultMap.get(key);
+          if (!r.isSystem || r.tenantId !== tenantId || !defaultPerms) continue;
+          const isUntouched =
+            r.createdAt instanceof Date &&
+            r.updatedAt instanceof Date &&
+            Math.abs(r.updatedAt.getTime() - r.createdAt.getTime()) < 1000;
+          if (key !== 'SUPER_ADMIN' && !isUntouched) continue;
+          const currentPerms = Array.isArray(r.permissions) ? (r.permissions as string[]) : [];
+          const missingPerms = defaultPerms.filter((p) => !currentPerms.includes(p));
+          if (missingPerms.length === 0) continue;
+          const mergedPerms = Array.from(new Set([...currentPerms, ...missingPerms]));
+          try {
+            const updated = await this.prisma.tenantRole.update({
+              where: { id: r.id },
+              data: { permissions: mergedPerms },
+            });
+            roles[i] = updated || { ...r, permissions: mergedPerms };
+          } catch {
+            // Ignore mock/concurrent update errors
+          }
+        }
+      }
+    }
 
     const roleIds = roles.map((r) => r.id);
     const userCounts = await this.prisma.user.groupBy({
@@ -140,7 +204,7 @@ export class RolesService {
   }
 
   async createRole(tenantId: string, dto: RoleCreateDto) {
-    const key = `CUSTOM_${this.idGen.generate('ROL').slice(-6).toUpperCase()}`;
+    const key = `CUSTOM_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
     // Validate that provided permissions are recognized
     for (const p of dto.permissions) {

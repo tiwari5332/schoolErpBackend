@@ -3,6 +3,8 @@ import { PrismaService } from '../../infra/db/prisma.service';
 import { Clock } from '../../common/clock';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
+import { assertTenantId } from '../../common/tenant-guard.util';
+import { dispatchInAppNotifications, resolveTargetUserIds } from '../../common/notification.util';
 import {
   CalendarEventsQueryDto,
   CalendarUpcomingQueryDto,
@@ -81,15 +83,16 @@ export class CalendarService {
   }
 
   async createEvent(tenantId: string, dto: CalendarEventCreateDto) {
+    const safeTenantId = assertTenantId(tenantId);
     if (dto.startDate > dto.endDate) {
       throw new DomainError('VALIDATION_ERROR', 'endDate cannot be before startDate');
     }
 
-    const evtId = await this.idGen.nextId('EVT', tenantId);
+    const evtId = await this.idGen.nextId('EVT', safeTenantId);
     const event = await this.prisma.calendarEvent.create({
       data: {
         id: evtId,
-        tenantId,
+        tenantId: safeTenantId,
         title: dto.title,
         type: dto.type || 'EVENT',
         startDate: dto.startDate,
@@ -103,6 +106,28 @@ export class CalendarService {
         color: dto.color || (dto.isHoliday ? '#EF4444' : '#6366F1'),
       },
     });
+
+    if (dto.notify !== false) {
+      const targetUserIds = await resolveTargetUserIds(this.prisma, safeTenantId, {
+        targetAudience: event.audience || 'ALL',
+        targetClassIds: dto.targetClassIds,
+      }).catch(() => []);
+
+      if (targetUserIds.length > 0) {
+        const dateRange =
+          event.endDate && event.endDate !== event.startDate
+            ? `${event.startDate} to ${event.endDate}`
+            : event.startDate;
+        const descPart = event.description ? ` — ${event.description}` : '';
+        await dispatchInAppNotifications(this.prisma, this.idGen, safeTenantId, {
+          userIds: targetUserIds,
+          title: event.isHoliday ? `Holiday: ${event.title}` : `Calendar Event: ${event.title}`,
+          body: `${event.type}: ${event.title} (${dateRange})${descPart}`,
+          type: 'CALENDAR',
+          link: '/calendar',
+        }).catch(() => {});
+      }
+    }
 
     return this.formatEvent(event);
   }

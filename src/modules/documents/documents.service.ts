@@ -1345,6 +1345,238 @@ export class DocumentsService {
   }
 
   // ----------------------------------------------------
+  // 6. STAFF SALARY PAYSLIP PDF
+  // ----------------------------------------------------
+
+  async generatePayslipPdf(
+    tenantId: string,
+    payslip: {
+      payrollId: string;
+      staffName: string;
+      empId: string;
+      designation?: string;
+      department?: string;
+      panMasked?: string;
+      bankMasked?: string;
+      uan?: string;
+      month: string;
+      monthLabel: string;
+      status: string;
+      payDate?: string;
+      workingDays: number;
+      presentDays: number;
+      leaveDays: number;
+      lopDays: number;
+      grossPay: number;
+      totalDeductions: number;
+      netPay: number;
+      earnings: Array<{ label: string; amount: number }>;
+      deductions: Array<{ label: string; amount: number }>;
+    },
+  ): Promise<{ buffer: Buffer; fileName: string }> {
+    const safeTenantId = assertTenantId(tenantId);
+    const school = await this.getSchoolMeta(safeTenantId);
+
+    const tpl: DocumentTemplateRecord = {
+      id: 'tpl_payslip_classic',
+      tenantId: safeTenantId,
+      docType: 'FEE_RECEIPT',
+      name: 'Official Salary Payslip',
+      layoutStyle: 'CLASSIC',
+      accentColor: '#1E293B',
+      headerTitle: 'Salary Payslip',
+      headerSubtitle: 'Monthly Earnings & Deductions Statement',
+      footerNote: 'Computer-generated salary statement. Valid without physical signature.',
+      showWatermark: true,
+      showSignatures: false,
+      isDefault: true,
+      isSystem: true,
+      createdAt: new Date().toISOString(),
+    };
+
+    const buffer = await this.createPdfBuffer((doc) => {
+      this.drawTemplateChrome(doc, tpl, school, 'Salary Payslip');
+
+      let y = doc.y;
+      const boxW = doc.page.width - 90;
+      const rightColX = doc.page.width - 245;
+
+      // Employee & Pay Summary Card
+      doc.roundedRect(45, y, boxW, 84, 6).fill('#F8FAFC').stroke('#CBD5E1');
+      doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(10.5).text(payslip.staffName, 58, y + 10, {
+        width: 280,
+      });
+      doc.fillColor('#475569').font('Helvetica').fontSize(8.8);
+      doc.text(`Employee Code: ${payslip.empId}`, 58, y + 26, { width: 280 });
+      doc.text(
+        `Designation: ${payslip.designation || '-'}   |   Dept: ${payslip.department || '-'}`,
+        58,
+        y + 41,
+        { width: 280 },
+      );
+      doc.text(
+        `PAN: ${payslip.panMasked || 'Not configured'}   |   UAN: ${payslip.uan || 'Not configured'}`,
+        58,
+        y + 56,
+        { width: 280 },
+      );
+
+      doc.fillColor(tpl.accentColor).font('Helvetica-Bold').fontSize(10).text(payslip.monthLabel, rightColX, y + 10, {
+        width: 188,
+        align: 'right',
+      });
+      const isPaid = String(payslip.status || '').toUpperCase() === 'PAID';
+      doc.fillColor(isPaid ? '#059669' : '#D97706').font('Helvetica-Bold').fontSize(9).text(
+        `Status: ${payslip.status || 'GENERATED'}`,
+        rightColX,
+        y + 27,
+        { width: 188, align: 'right' },
+      );
+      doc.fillColor('#475569').font('Helvetica').fontSize(8.5).text(
+        `Pay Date: ${payslip.payDate || 'Pending Disbursement'}`,
+        rightColX,
+        y + 42,
+        { width: 188, align: 'right' },
+      );
+      doc.text(`Bank: ${payslip.bankMasked || 'Not configured'}`, rightColX, y + 57, {
+        width: 188,
+        align: 'right',
+      });
+
+      y += 96;
+
+      // Attendance & LOP Summary Bar
+      doc.roundedRect(45, y, boxW, 44, 6).fill('#FFFFFF').stroke('#E2E8F0');
+      const attMetrics: Array<[string, string]> = [
+        ['Working Days', String(payslip.workingDays ?? 0)],
+        ['Paid Days', String(payslip.presentDays ?? 0)],
+        ['Leave Days', String(payslip.leaveDays ?? 0)],
+        ['LOP Days', String(payslip.lopDays ?? 0)],
+      ];
+      const metricColW = boxW / 4;
+      attMetrics.forEach(([label, value], idx) => {
+        const mx = 45 + idx * metricColW;
+        if (idx > 0) {
+          doc.lineWidth(0.5).strokeColor('#E2E8F0').moveTo(mx, y + 8).lineTo(mx, y + 36).stroke();
+        }
+        doc.fillColor('#64748B').font('Helvetica').fontSize(8).text(label, mx, y + 8, {
+          width: metricColW,
+          align: 'center',
+        });
+        doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(10.5).text(value, mx, y + 21, {
+          width: metricColW,
+          align: 'center',
+        });
+      });
+
+      y += 58;
+
+      // Side-by-side Itemized Earnings & Deductions Table
+      const colGap = 14;
+      const colW = (boxW - colGap) / 2;
+      const leftX = 45;
+      const rightX = 45 + colW + colGap;
+
+      const drawTableHeader = (topY: number) => {
+        doc.fillColor(tpl.accentColor).rect(leftX, topY, colW, 22).fill();
+        doc.fillColor(tpl.accentColor).rect(rightX, topY, colW, 22).fill();
+        doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(9);
+        doc.text('Earnings', leftX + 10, topY + 6, { width: colW - 92 });
+        doc.text('Amount (INR)', leftX + colW - 82, topY + 6, { width: 72, align: 'right' });
+        doc.text('Deductions', rightX + 10, topY + 6, { width: colW - 92 });
+        doc.text('Amount (INR)', rightX + colW - 82, topY + 6, { width: 72, align: 'right' });
+      };
+
+      drawTableHeader(y);
+      y += 22;
+
+      const earningsRows =
+        payslip.earnings.length > 0 ? payslip.earnings : [{ label: 'Basic Pay', amount: payslip.grossPay }];
+      const deductionsRows =
+        payslip.deductions.length > 0 ? payslip.deductions : [{ label: 'No Deductions', amount: 0 }];
+      const rowCount = Math.max(earningsRows.length, deductionsRows.length);
+
+      for (let i = 0; i < rowCount; i++) {
+        if (y > doc.page.height - 170) {
+          doc.addPage();
+          y = 50;
+          drawTableHeader(y);
+          y += 22;
+        }
+        if (i % 2 === 1) {
+          doc.fillColor('#F8FAFC').rect(leftX, y, colW, 20).fill();
+          doc.fillColor('#F8FAFC').rect(rightX, y, colW, 20).fill();
+        }
+        const eRow = earningsRows[i];
+        const dRow = deductionsRows[i];
+        if (eRow) {
+          doc.fillColor('#1E293B').font('Helvetica').fontSize(8.5).text(eRow.label, leftX + 10, y + 5, {
+            width: colW - 92,
+            ellipsis: true,
+          });
+          doc.font('Helvetica-Bold').text(Number(eRow.amount || 0).toLocaleString('en-IN'), leftX + colW - 82, y + 5, {
+            width: 72,
+            align: 'right',
+          });
+        }
+        if (dRow) {
+          doc.fillColor('#1E293B').font('Helvetica').fontSize(8.5).text(dRow.label, rightX + 10, y + 5, {
+            width: colW - 92,
+            ellipsis: true,
+          });
+          doc.font('Helvetica-Bold').text(Number(dRow.amount || 0).toLocaleString('en-IN'), rightX + colW - 82, y + 5, {
+            width: 72,
+            align: 'right',
+          });
+        }
+        doc.lineWidth(0.5).strokeColor('#E2E8F0');
+        doc.moveTo(leftX, y + 20).lineTo(leftX + colW, y + 20).stroke();
+        doc.moveTo(rightX, y + 20).lineTo(rightX + colW, y + 20).stroke();
+        y += 20;
+      }
+
+      // Gross & Total Deductions Totals Strip
+      doc.fillColor('#F1F5F9').rect(leftX, y, colW, 24).fill();
+      doc.fillColor('#F1F5F9').rect(rightX, y, colW, 24).fill();
+      doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(9);
+      doc.text('Gross Earnings', leftX + 10, y + 7, { width: colW - 92 });
+      doc.text(`INR ${Number(payslip.grossPay || 0).toLocaleString('en-IN')}`, leftX + colW - 92, y + 7, {
+        width: 82,
+        align: 'right',
+      });
+      doc.text('Total Deductions', rightX + 10, y + 7, { width: colW - 92 });
+      doc.text(`INR ${Number(payslip.totalDeductions || 0).toLocaleString('en-IN')}`, rightX + colW - 92, y + 7, {
+        width: 82,
+        align: 'right',
+      });
+
+      y += 38;
+
+      // Net Credited Pay Highlight Box
+      doc.roundedRect(45, y, boxW, 52, 6).fill('#F8FAFC').stroke(tpl.accentColor);
+      doc.fillColor('#475569').font('Helvetica-Bold').fontSize(8.5).text('NET CREDITED PAY', 60, y + 11);
+      doc.fillColor('#64748B').font('Helvetica').fontSize(8.5).text(
+        `Statement ID: ${payslip.payrollId}   •   Period: ${payslip.monthLabel}`,
+        60,
+        y + 27,
+      );
+      doc.fillColor('#059669').font('Helvetica-Bold').fontSize(15).text(
+        `INR ${Number(payslip.netPay || 0).toLocaleString('en-IN')}`,
+        doc.page.width - 255,
+        y + 17,
+        { width: 195, align: 'right' },
+      );
+
+      this.drawFooterAndSignatures(doc, tpl, 'Accounts', 'HR Desk', 'Authorized Signatory');
+    });
+
+    const cleanEmp = String(payslip.empId || 'STAFF').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const cleanMonth = String(payslip.month || 'SLIP').replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeFileName = `Payslip_${cleanEmp}_${cleanMonth}.pdf`;
+    return { buffer, fileName: safeFileName };
+  }
+
+  // ----------------------------------------------------
   // EMAIL DOCUMENT (shared helper for all 4 doc types)
   // ----------------------------------------------------
 

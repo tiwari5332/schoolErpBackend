@@ -373,7 +373,7 @@ export class AuthService {
       const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 mins
 
       await this.repo.createPasswordReset(
-        this.idGen.generate('PWR'),
+        `pwr_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
         user.id,
         tokenHash,
         expiresAt,

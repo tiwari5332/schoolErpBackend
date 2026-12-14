@@ -52,7 +52,7 @@ export class CommunicationController {
     @Query() query: unknown,
   ) {
     const queryDto = validate<NoticesQueryDto>(NoticesQuerySchema, query);
-    return this.communicationService.getNotices(user.tenantId, queryDto);
+    return this.communicationService.getNotices(user.tenantId, queryDto, user);
   }
 
   @Endpoint('NOTICE_CREATE')
@@ -167,7 +167,7 @@ export class CommunicationController {
   @Endpoint('PORTAL_NOTICES')
   @Get('/portal/notices')
   async getPortalNotices(@CurrentUser() user: CurrentUserPayload) {
-    return this.communicationService.getPortalNotices(user.tenantId);
+    return this.communicationService.getPortalNotices(user.tenantId, user);
   }
 }
 

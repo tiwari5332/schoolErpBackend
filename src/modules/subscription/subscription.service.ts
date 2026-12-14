@@ -78,7 +78,7 @@ export class SubscriptionService {
       baseAmount = Math.round(baseAmount * 0.9);
     }
 
-    const orderId = this.idGen.generate('ORD');
+    const orderId = `ord_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
 
     await this.prisma.paymentOrder.create({
       data: {
@@ -173,7 +173,7 @@ export class SubscriptionService {
       } else {
         sub = await tx.subscription.create({
           data: {
-            id: this.idGen.generate('SUB'),
+            id: `sub_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
             tenantId,
             planId: plan.id,
             planName: plan.name,
@@ -191,7 +191,7 @@ export class SubscriptionService {
       // 4. Create invoice
       await tx.subscriptionInvoice.create({
         data: {
-          id: this.idGen.generate('INV'),
+          id: `inv_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
           tenantId,
           number: invoiceNumber,
           planId: plan.id,

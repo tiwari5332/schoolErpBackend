@@ -235,12 +235,48 @@ export class PortalService {
       teacher: e.teacherName,
     }));
 
-    // Notices (only parent/student/all visible circulars, never STAFF-only notices)
-    const noticesList = await this.prisma.saasNotice.findMany({
-      where: { tenantId, targetAudience: { in: ['ALL', 'STUDENTS', 'PARENTS'] } },
-      orderBy: { createdAt: 'desc' },
-      take: 5,
-    });
+    // Notices (only parent/student/all/matching-class visible circulars, never STAFF-only notices)
+    const [generalNotices, classNotices] = await Promise.all([
+      this.prisma.saasNotice.findMany({
+        where: { tenantId, targetAudience: { in: ['ALL', 'STUDENTS', 'PARENTS'] } },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+      }),
+      student.classId
+        ? this.prisma.saasNotice.findMany({
+            where: { tenantId, targetAudience: 'CLASS' },
+            orderBy: { createdAt: 'desc' },
+            take: 25,
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const noticeMap = new Map<string, any>();
+    for (const n of generalNotices || []) {
+      if (String((n as any).status || 'PUBLISHED').trim().toUpperCase() === 'DRAFT') continue;
+      const aud = String(n.targetAudience || 'ALL').toUpperCase();
+      if (['ALL', 'STUDENTS', 'PARENTS'].includes(aud)) {
+        noticeMap.set(n.id, n);
+      }
+    }
+    for (const n of classNotices || []) {
+      if (String((n as any).status || 'PUBLISHED').trim().toUpperCase() === 'DRAFT') continue;
+      const aud = String(n.targetAudience || '').toUpperCase();
+      if (aud === 'CLASS') {
+        const classIds = Array.isArray(n.targetClassIds) ? n.targetClassIds.map(String) : [];
+        if (student.classId && classIds.includes(String(student.classId))) {
+          noticeMap.set(n.id, n);
+        }
+      }
+    }
+
+    const noticesList = Array.from(noticeMap.values())
+      .sort((a, b) => {
+        const ta = new Date(a.publishedAt || a.createdAt || 0).getTime();
+        const tb = new Date(b.publishedAt || b.createdAt || 0).getTime();
+        return tb - ta;
+      })
+      .slice(0, 5);
 
     const notices = noticesList.map((n) => ({
       id: n.id,

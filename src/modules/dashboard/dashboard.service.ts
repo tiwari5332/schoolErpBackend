@@ -4,6 +4,7 @@ import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { assertTenantId } from '../../common/tenant-guard.util';
+import { ensureSaasNotificationsTable } from '../../common/notification.util';
 import {
   TrendQueryDto,
   ApprovalDecisionDto,
@@ -513,36 +514,8 @@ export class DashboardService {
   // NOTIFICATIONS
   // ----------------------------------------------------
 
-  private notificationsTableReady = false;
-
-  private async ensureNotificationsTable() {
-    if (this.notificationsTableReady) return;
-    try {
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_notifications (
-          id VARCHAR(64) PRIMARY KEY,
-          tenant_id VARCHAR(64) NOT NULL,
-          user_id VARCHAR(64) NOT NULL,
-          title VARCHAR(255) NOT NULL,
-          body TEXT NOT NULL,
-          type VARCHAR(50) NOT NULL DEFAULT 'INFO',
-          link VARCHAR(255),
-          is_read BOOLEAN NOT NULL DEFAULT false,
-          created_at TIMESTAMP NOT NULL DEFAULT NOW()
-        )
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE INDEX IF NOT EXISTS idx_saas_notifications_tenant_user_read
-          ON saas_notifications(tenant_id, user_id, is_read)
-      `);
-      this.notificationsTableReady = true;
-    } catch {
-      // safe no-op in mocked tests
-    }
-  }
-
   async getNotifications(tenantId: string, userId: string, query: NotificationsQueryDto) {
-    await this.ensureNotificationsTable();
+    await ensureSaasNotificationsTable(this.prisma);
     const page = query.page || 1;
     const pageSize = query.pageSize || 20;
 
@@ -593,6 +566,7 @@ export class DashboardService {
   }
 
   async markNotificationRead(tenantId: string, userId: string, notificationId: string) {
+    await ensureSaasNotificationsTable(this.prisma);
     try {
       await this.prisma.saasNotification.updateMany({
         where: { id: notificationId, tenantId, userId },
@@ -604,6 +578,7 @@ export class DashboardService {
   }
 
   async markAllNotificationsRead(tenantId: string, userId: string) {
+    await ensureSaasNotificationsTable(this.prisma);
     try {
       await this.prisma.saasNotification.updateMany({
         where: { tenantId, userId, isRead: false },

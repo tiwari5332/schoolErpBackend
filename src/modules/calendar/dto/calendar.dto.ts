@@ -22,6 +22,7 @@ export const CalendarEventCreateSchema = z.object({
   endTime: z.string().nullable().optional(),
   description: z.string().optional().default(''),
   audience: z.enum(['ALL', 'STAFF', 'PARENTS', 'STUDENTS', 'CLASS', 'SECTION']).optional().default('ALL'),
+  targetClassIds: z.array(z.string()).optional(),
   isHoliday: z.boolean().optional().default(false),
   color: z.string().optional().default('#6366F1'),
   notify: z.boolean().optional(),

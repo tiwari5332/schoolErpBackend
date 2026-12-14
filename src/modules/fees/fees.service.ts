@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import crypto from 'crypto';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { MailService } from '../../infra/mail/mail.service';
 import { IdGenerator } from '../../common/id.generator';
@@ -6,6 +7,11 @@ import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
 import { assertLinkedStudentAccess, assertTenantId } from '../../common/tenant-guard.util';
+import {
+  dispatchInAppNotificationBatch,
+  NotificationBatchItem,
+  resolveParentUserIdsByStudent,
+} from '../../common/notification.util';
 import {
   FeeCategoryCreateDto,
   FeeCategoryUpdateDto,
@@ -1417,7 +1423,8 @@ export class FeesService {
   }
 
   async sendReminders(tenantId: string, dto: FeeRemindersSendDto) {
-    const prefs = await this.getChannelPreferences(tenantId);
+    const safeTenantId = assertTenantId(tenantId);
+    const prefs = await this.getChannelPreferences(safeTenantId);
     const channel = (dto.channel || 'EMAIL').toUpperCase();
     if (channel === 'EMAIL' && !prefs.emailEnabled) {
       throw new DomainError('VALIDATION_ERROR', 'Email service is currently disabled in System Settings.');
@@ -1429,7 +1436,7 @@ export class FeesService {
       throw new DomainError('VALIDATION_ERROR', 'WhatsApp service is disabled in System Settings. Enable WhatsApp under System Settings or choose Email.');
     }
 
-    const where: any = { tenantId, feeDue: { gt: 0 } };
+    const where: any = { tenantId: safeTenantId, feeDue: { gt: 0 } };
     if (dto.studentIds && dto.studentIds.length > 0) {
       where.id = { in: dto.studentIds };
     }
@@ -1440,31 +1447,60 @@ export class FeesService {
         ? targetStudents.filter((s) => dto.studentIds!.includes(s.id))
         : targetStudents;
 
+    const inAppPromise =
+      filteredTargets.length > 0
+        ? resolveParentUserIdsByStudent(this.prisma, safeTenantId, filteredTargets)
+            .then((parentIdsByStudent) => {
+              const notifItems: NotificationBatchItem[] = [];
+              for (const stu of filteredTargets) {
+                const parentIds = parentIdsByStudent.get(stu.id) || [];
+                const classLabel = stu.className
+                  ? ` (${stu.className}${stu.sectionName ? `-${stu.sectionName}` : ''})`
+                  : '';
+                for (const uid of parentIds) {
+                  notifItems.push({
+                    userId: uid,
+                    title: 'Fee Payment Reminder',
+                    body: `Fee of Rs. ${Number(stu.feeDue || 0)} is due for ${stu.fullName}${classLabel}.`,
+                    type: 'FEES',
+                    link: '/fees',
+                  });
+                }
+              }
+              return dispatchInAppNotificationBatch(this.prisma, this.idGen, safeTenantId, notifItems);
+            })
+            .catch(() => ({ count: 0 }))
+        : Promise.resolve({ count: 0 });
+
     let delivered = 0;
-    if (channel === 'EMAIL' && this.mailService && filteredTargets.length > 0) {
-      const tenant = await (this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { name: true } }) ??
-        Promise.resolve(null));
-      for (const stu of filteredTargets) {
-        const guardians = Array.isArray(stu.guardians) ? (stu.guardians as any[]) : [];
-        const emails = Array.from(
-          new Set(guardians.map((g) => g?.email).filter((e) => typeof e === 'string' && e.includes('@'))),
-        );
-        for (const to of emails) {
-          const ok = await this.mailService.sendFeeReminderEmail({
-            tenantId,
-            to,
-            schoolName: tenant?.name,
-            studentName: stu.fullName,
-            className: `${stu.className}-${stu.sectionName}`,
-            feeDue: Number(stu.feeDue || 0),
-          });
-          if (ok) delivered += 1;
+    const emailPromise = (async () => {
+      if (channel === 'EMAIL' && this.mailService && filteredTargets.length > 0) {
+        const tenant = await (this.prisma.tenant?.findFirst({ where: { id: safeTenantId }, select: { name: true } }) ??
+          Promise.resolve(null));
+        for (const stu of filteredTargets) {
+          const guardians = Array.isArray(stu.guardians) ? (stu.guardians as any[]) : [];
+          const emails = Array.from(
+            new Set(guardians.map((g) => g?.email).filter((e) => typeof e === 'string' && e.includes('@'))),
+          );
+          for (const to of emails) {
+            const ok = await this.mailService.sendFeeReminderEmail({
+              tenantId: safeTenantId,
+              to,
+              schoolName: tenant?.name,
+              studentName: stu.fullName,
+              className: `${stu.className}-${stu.sectionName}`,
+              feeDue: Number(stu.feeDue || 0),
+            });
+            if (ok) delivered += 1;
+          }
         }
       }
-    }
+    })();
+
+    await Promise.all([inAppPromise, emailPromise]);
 
     const sentCount = filteredTargets.length;
-    this.logger.log(`[Fee Reminders] Processed ${sentCount} ${channel} reminders (${delivered} delivered) for tenant ${tenantId}`);
+    this.logger.log(`[Fee Reminders] Processed ${sentCount} ${channel} reminders (${delivered} delivered) for tenant ${safeTenantId}`);
 
     return {
       sent: sentCount,
@@ -1559,7 +1595,7 @@ export class FeesService {
     if (!student) {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
-    const orderId = this.idGen.generate('ORD');
+    const orderId = `ord_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
     return {
       orderId,
       amount: dto.amount,

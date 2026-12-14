@@ -9,6 +9,7 @@ import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
 import { assertLinkedStudentAccess, assertTenantId } from '../../common/tenant-guard.util';
+import { dispatchInAppNotifications, resolveTargetUserIds } from '../../common/notification.util';
 import {
   StudentsQueryDto,
   StudentCreateDto,
@@ -1515,14 +1516,15 @@ export class StudentsService implements OnModuleInit {
     decidedBy: string,
     dto: StudentLeaveDecisionDto,
   ) {
+    const safeTenantId = assertTenantId(tenantId);
     const existing = await this.prisma.saasStudentLeave?.findFirst({
-      where: { id: leaveId, studentId, tenantId },
+      where: { id: leaveId, studentId, tenantId: safeTenantId },
     });
     if (!existing) {
       throw new DomainError('NOT_FOUND', 'Student leave request not found');
     }
 
-    return this.prisma.saasStudentLeave.update({
+    const updated = await this.prisma.saasStudentLeave.update({
       where: { id: leaveId },
       data: {
         status: dto.status,
@@ -1531,6 +1533,46 @@ export class StudentsService implements OnModuleInit {
         decisionNote: dto.decisionNote || null,
       },
     });
+
+    const [student, resolvedParentIds] = await Promise.all([
+      this.prisma.saasStudent?.findFirst
+        ? this.prisma.saasStudent
+            .findFirst({ where: { id: studentId, tenantId: safeTenantId }, select: { id: true, fullName: true } })
+            .catch(() => null)
+        : Promise.resolve(null),
+      resolveTargetUserIds(this.prisma, safeTenantId, {
+        targetAudience: 'PARENTS',
+        studentIds: [studentId],
+      }).catch(() => []),
+    ]);
+
+    const targetParentIds = [...resolvedParentIds];
+    if (targetParentIds.length === 0 && existing.appliedBy && this.prisma.user?.findFirst) {
+      const applicant = await this.prisma.user
+        .findFirst({ where: { id: existing.appliedBy, tenantId: safeTenantId } })
+        .catch(() => null);
+      if (
+        applicant &&
+        String(applicant.roleKey || '').toUpperCase() === 'PARENT' &&
+        (!applicant.status || String(applicant.status).toUpperCase() === 'ACTIVE')
+      ) {
+        targetParentIds.push(applicant.id);
+      }
+    }
+
+    if (targetParentIds.length > 0) {
+      const studentName = student?.fullName || 'your child';
+      const noteText = dto.decisionNote ? ` Note: ${dto.decisionNote}` : '';
+      await dispatchInAppNotifications(this.prisma, this.idGen, safeTenantId, {
+        userIds: targetParentIds,
+        title: `Student Leave ${dto.status}`,
+        body: `Leave request for ${studentName} (${existing.fromDate} to ${existing.toDate}) was ${dto.status}.${noteText}`,
+        type: 'LEAVE',
+        link: '/leaves',
+      }).catch(() => {});
+    }
+
+    return updated;
   }
 
   async generateTc(tenantId: string, studentId: string, dto: StudentTcGenerateDto) {

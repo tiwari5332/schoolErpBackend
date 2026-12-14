@@ -813,10 +813,10 @@ model Tenant {
   email               String               @db.VarChar(255)
   timezone            String               @default("Asia/Kolkata") @db.VarChar(50)
   currency            String               @default("INR") @db.VarChar(10)
-  status              String               @default("TRIAL") @db.VarChar(50)
-  onboardingDismissed Boolean              @default(false) @map("onboarding_dismissed")
-  createdAt           DateTime             @default(now()) @map("created_at")
-  updatedAt           DateTime             @updatedAt @map("updated_at")
+  status               String               @default("TRIAL") @db.VarChar(50)
+  onboardingDismissed  Boolean              @default(false) @map("onboarding_dismissed")
+  createdAt            DateTime             @default(now()) @map("created_at")
+  updatedAt            DateTime             @updatedAt @map("updated_at")
 
   users               User[]
   roles               TenantRole[]
@@ -1289,6 +1289,7 @@ model SaasLeave {
 
   @@index([tenantId])
   @@index([staffId])
+  @@index([tenantId, staffId, status, fromDate, toDate])
   @@map("saas_leaves")
 }
 

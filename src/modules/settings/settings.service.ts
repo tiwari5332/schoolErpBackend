@@ -7,6 +7,14 @@ import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
 import { assertTenantId } from '../../common/tenant-guard.util';
 import {
+  DEFAULT_GEOFENCE_RADIUS_METERS,
+  ensureTenantPreferencesTable,
+  isValidGeofenceRadius,
+  mirrorTenantGeofenceColumns,
+  readCampusGeofenceConfig,
+  writeTenantPreferencesJson,
+} from '../../common/geofence.util';
+import {
   SchoolProfileUpdateDto,
   PreferencesUpdateDto,
   FileUploadDto,
@@ -33,6 +41,9 @@ export const DEFAULT_PREFERENCES = {
   whatsappEnabled: false,
   defaultChannels: ['EMAIL'],
   workingDays: [1, 2, 3, 4, 5, 6],
+  campusLat: null as number | null,
+  campusLng: null as number | null,
+  geofenceRadiusMeters: 50,
 };
 
 @Injectable()
@@ -44,15 +55,32 @@ export class SettingsService {
     @Optional() private readonly mailService?: MailService,
   ) {}
 
+  private assertCoordinatePair(lat: number | null | undefined, lng: number | null | undefined) {
+    const hasLat = typeof lat === 'number' && Number.isFinite(lat);
+    const hasLng = typeof lng === 'number' && Number.isFinite(lng);
+    if (hasLat !== hasLng) {
+      throw new DomainError(
+        'VALIDATION_ERROR',
+        'Both campusLat and campusLng must be provided together (or both cleared to null).',
+      );
+    }
+  }
+
+  private formatTenantCreatedAt(createdAt: unknown): string {
+    if (createdAt instanceof Date) return createdAt.toISOString();
+    return typeof createdAt === 'string' && createdAt ? createdAt : new Date().toISOString();
+  }
+
   // ----------------------------------------------------
   // SCHOOL PROFILE
   // ----------------------------------------------------
 
   async getSchoolProfile(tenantId: string) {
     assertTenantId(tenantId);
-    const tenant = await this.prisma.tenant.findFirst({
-      where: { id: tenantId },
-    });
+    const [tenant, geo] = await Promise.all([
+      this.prisma.tenant.findFirst({ where: { id: tenantId } }),
+      readCampusGeofenceConfig(this.prisma, tenantId),
+    ]);
     if (!tenant) {
       throw new DomainError('NOT_FOUND', 'School tenant not found');
     }
@@ -71,17 +99,32 @@ export class SettingsService {
       timezone: tenant.timezone,
       currency: tenant.currency,
       status: tenant.status,
-      createdAt: tenant.createdAt.toISOString(),
+      campusLat: geo.config.campusLat,
+      campusLng: geo.config.campusLng,
+      geofenceRadiusMeters: geo.config.geofenceRadiusMeters,
+      createdAt: this.formatTenantCreatedAt(tenant.createdAt),
     };
   }
 
   async updateSchoolProfile(tenantId: string, dto: SchoolProfileUpdateDto) {
     assertTenantId(tenantId);
-    const tenant = await this.prisma.tenant.findFirst({
-      where: { id: tenantId },
-    });
+    const [tenant, geo] = await Promise.all([
+      this.prisma.tenant.findFirst({ where: { id: tenantId } }),
+      readCampusGeofenceConfig(this.prisma, tenantId),
+    ]);
     if (!tenant) {
       throw new DomainError('NOT_FOUND', 'School tenant not found');
+    }
+
+    const nextLat = dto.campusLat !== undefined ? dto.campusLat : geo.config.campusLat;
+    const nextLng = dto.campusLng !== undefined ? dto.campusLng : geo.config.campusLng;
+    const nextRadius =
+      dto.geofenceRadiusMeters !== undefined
+        ? dto.geofenceRadiusMeters
+        : geo.config.geofenceRadiusMeters;
+
+    if (dto.campusLat !== undefined || dto.campusLng !== undefined) {
+      this.assertCoordinatePair(nextLat, nextLng);
     }
 
     const updateData: any = {};
@@ -93,10 +136,33 @@ export class SettingsService {
     if (dto.phone) updateData.phone = dto.phone;
     if (dto.email) updateData.email = dto.email;
 
-    const updated = await this.prisma.tenant.update({
-      where: { id: tenantId },
-      data: updateData,
-    });
+    const updated: any =
+      Object.keys(updateData).length > 0
+        ? await this.prisma.tenant.update({
+            where: { id: tenantId },
+            data: updateData,
+          })
+        : tenant;
+
+    if (
+      dto.campusLat !== undefined ||
+      dto.campusLng !== undefined ||
+      dto.geofenceRadiusMeters !== undefined
+    ) {
+      const nextGeofence = {
+        campusLat: nextLat ?? null,
+        campusLng: nextLng ?? null,
+        geofenceRadiusMeters: isValidGeofenceRadius(nextRadius)
+          ? Math.round(nextRadius)
+          : DEFAULT_GEOFENCE_RADIUS_METERS,
+      };
+      await writeTenantPreferencesJson(this.prisma, tenantId, {
+        ...DEFAULT_PREFERENCES,
+        ...(geo.rawPrefs || {}),
+        ...nextGeofence,
+      });
+      await mirrorTenantGeofenceColumns(this.prisma, tenantId, nextGeofence);
+    }
 
     return {
       id: updated.id,
@@ -112,7 +178,10 @@ export class SettingsService {
       timezone: updated.timezone,
       currency: updated.currency,
       status: updated.status,
-      createdAt: updated.createdAt.toISOString(),
+      campusLat: nextLat ?? null,
+      campusLng: nextLng ?? null,
+      geofenceRadiusMeters: nextRadius,
+      createdAt: this.formatTenantCreatedAt(updated.createdAt),
     };
   }
 
@@ -120,63 +189,47 @@ export class SettingsService {
   // PREFERENCES
   // ----------------------------------------------------
 
-  private async ensurePreferencesTable() {
-    try {
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_tenant_preferences (
-          tenant_id VARCHAR(64) PRIMARY KEY,
-          data JSONB NOT NULL,
-          updated_at TIMESTAMP DEFAULT NOW()
-        );
-      `);
-    } catch {
-      // safe no-op in mocked tests
-    }
-  }
-
   async getPreferences(tenantId: string) {
-    await this.ensurePreferencesTable();
-    try {
-      const rows = await this.prisma.$queryRawUnsafe<any[]>(
-        `SELECT data FROM saas_tenant_preferences WHERE tenant_id = $1`,
-        tenantId,
-      );
-      if (rows && rows.length > 0 && rows[0].data) {
-        const raw = { ...DEFAULT_PREFERENCES, ...rows[0].data };
-        const hasPassword = Boolean(raw.smtpPass);
-        delete raw.smtpPass;
-        return {
-          ...raw,
-          smtpConfigured: Boolean(raw.smtpHost && raw.smtpUser && hasPassword) || Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
-          smtpHasPassword: hasPassword,
-        };
-      }
-    } catch {
-      // fallback to defaults
-    }
-    return {
+    assertTenantId(tenantId);
+    await ensureTenantPreferencesTable(this.prisma);
+    const { rawPrefs, config } = await readCampusGeofenceConfig(this.prisma, tenantId);
+    const raw: any = {
       ...DEFAULT_PREFERENCES,
-      smtpConfigured: Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
-      smtpHasPassword: false,
+      ...(rawPrefs || {}),
+      campusLat: config.campusLat,
+      campusLng: config.campusLng,
+      geofenceRadiusMeters: config.geofenceRadiusMeters,
+    };
+
+    const hasPassword = Boolean(raw.smtpPass);
+    delete raw.smtpPass;
+    return {
+      ...raw,
+      smtpConfigured:
+        Boolean(raw.smtpHost && raw.smtpUser && hasPassword) ||
+        Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
+      smtpHasPassword: hasPassword,
     };
   }
 
   async updatePreferences(tenantId: string, dto: PreferencesUpdateDto) {
-    await this.ensurePreferencesTable();
-    let existingRaw: any = { ...DEFAULT_PREFERENCES };
-    try {
-      const rows = await this.prisma.$queryRawUnsafe<any[]>(
-        `SELECT data FROM saas_tenant_preferences WHERE tenant_id = $1`,
-        tenantId,
-      );
-      if (rows && rows.length > 0 && rows[0].data) {
-        existingRaw = { ...DEFAULT_PREFERENCES, ...rows[0].data };
-      }
-    } catch {
-      // ignore
-    }
+    assertTenantId(tenantId);
+    await ensureTenantPreferencesTable(this.prisma);
+    const { rawPrefs, config } = await readCampusGeofenceConfig(this.prisma, tenantId);
+
+    const existingRaw: any = {
+      ...DEFAULT_PREFERENCES,
+      ...(rawPrefs || {}),
+      campusLat: config.campusLat,
+      campusLng: config.campusLng,
+      geofenceRadiusMeters: config.geofenceRadiusMeters,
+    };
 
     const merged: any = { ...existingRaw, ...dto };
+    if (dto.campusLat !== undefined || dto.campusLng !== undefined) {
+      this.assertCoordinatePair(merged.campusLat, merged.campusLng);
+    }
+
     // Preserve stored password when form submits blank/masked smtpPass
     if (dto.smtpPass === undefined || dto.smtpPass === '' || dto.smtpPass === '********') {
       merged.smtpPass = existingRaw.smtpPass;
@@ -195,23 +248,31 @@ export class SettingsService {
         merged.defaultChannels = activeChannels.length > 0 ? activeChannels : ['EMAIL'];
       }
     }
-    try {
-      await this.prisma.$executeRawUnsafe(
-        `INSERT INTO saas_tenant_preferences (tenant_id, data, updated_at)
-         VALUES ($1, $2::jsonb, NOW())
-         ON CONFLICT (tenant_id) DO UPDATE SET data = $2::jsonb, updated_at = NOW()`,
-        tenantId,
-        JSON.stringify(merged),
-      );
-    } catch {
-      // safe no-op in mocked tests
+
+    await writeTenantPreferencesJson(this.prisma, tenantId, merged);
+
+    if (
+      dto.campusLat !== undefined ||
+      dto.campusLng !== undefined ||
+      dto.geofenceRadiusMeters !== undefined
+    ) {
+      await mirrorTenantGeofenceColumns(this.prisma, tenantId, {
+        campusLat: merged.campusLat ?? null,
+        campusLng: merged.campusLng ?? null,
+        geofenceRadiusMeters: isValidGeofenceRadius(merged.geofenceRadiusMeters)
+          ? Math.round(merged.geofenceRadiusMeters)
+          : DEFAULT_GEOFENCE_RADIUS_METERS,
+      });
     }
+
     const sanitized = { ...merged };
     const hasPassword = Boolean(sanitized.smtpPass);
     delete sanitized.smtpPass;
     return {
       ...sanitized,
-      smtpConfigured: Boolean(sanitized.smtpHost && sanitized.smtpUser && hasPassword) || Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
+      smtpConfigured:
+        Boolean(sanitized.smtpHost && sanitized.smtpUser && hasPassword) ||
+        Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS),
       smtpHasPassword: hasPassword,
     };
   }

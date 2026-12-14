@@ -8,13 +8,16 @@ import {
   Body,
   Param,
   Query,
+  Res,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
+import { FastifyReply } from 'fastify';
 import { StaffService } from './staff.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
-import { RequirePermission, RequireRole } from '../../common/decorators/permissions.decorator';
+import { RequirePermission } from '../../common/decorators/permissions.decorator';
+import { assertTenantId, sanitizeDownloadFileName } from '../../common/tenant-guard.util';
 import { z } from 'zod';
 import {
   StaffQuerySchema,
@@ -25,6 +28,7 @@ import {
   LeavesListQuerySchema,
   LeaveDecideSchema,
   PayrollQuerySchema,
+  MyPayslipsQuerySchema,
   PayrollGenerateSchema,
   StaffSettingsSchema,
   SalaryTemplateUpsertSchema,
@@ -39,6 +43,7 @@ import {
   LeavesListQueryDto,
   LeaveDecideDto,
   PayrollQueryDto,
+  MyPayslipsQueryDto,
   PayrollGenerateDto,
   StaffSettingsDto,
   SalaryTemplateUpsertDto,
@@ -129,9 +134,32 @@ export class StaffController {
   }
 
   @Get('/staff/me/payslips')
-  async getMyPayslips(@CurrentUser() user: CurrentUserPayload) {
+  async getMyPayslips(
+    @CurrentUser() user: CurrentUserPayload,
+    @Query() query: unknown,
+  ) {
     assertStaffPortalUser(user);
-    return this.staffService.getMyPayslips(user.tenantId, user.userId);
+    const queryDto = validate<MyPayslipsQueryDto>(MyPayslipsQuerySchema, query || {});
+    return this.staffService.getMyPayslips(user.tenantId, user.userId, queryDto);
+  }
+
+  @Get('/staff/me/payslips/:payrollId/pdf')
+  async downloadMyPayslipPdf(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('payrollId') payrollId: string,
+    @Res() reply: FastifyReply,
+  ) {
+    assertStaffPortalUser(user);
+    const { buffer, fileName } = await this.staffService.downloadMyPayslipPdf(
+      user.tenantId,
+      user.userId,
+      payrollId,
+    );
+    reply
+      .header('Content-Type', 'application/pdf')
+      .header('X-Content-Type-Options', 'nosniff')
+      .header('Content-Disposition', `attachment; filename="${sanitizeDownloadFileName(fileName)}"`)
+      .send(buffer);
   }
 
   @Post('/staff/me/payroll/verify-pin')
@@ -145,15 +173,13 @@ export class StaffController {
     return this.staffService.verifyMyPayrollPin(user.tenantId, user.userId, dto.pin);
   }
 
-  @RequirePermission('staff.view')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'ACCOUNTANT')
+  @RequirePermission('hr.settings.manage', 'payroll.view', 'staff.view')
   @Get('/staff/settings')
   async getStaffSettings(@CurrentUser() user: CurrentUserPayload) {
     return this.staffService.getStaffSettings(user.tenantId);
   }
 
-  @RequirePermission('staff.update')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN')
+  @RequirePermission('hr.settings.manage')
   @Put('/staff/settings')
   async saveStaffSettings(
     @CurrentUser() user: CurrentUserPayload,
@@ -163,8 +189,7 @@ export class StaffController {
     return this.staffService.saveStaffSettings(user.tenantId, dto);
   }
 
-  @RequirePermission('staff.view')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'ACCOUNTANT')
+  @RequirePermission('payroll.view')
   @Get('/staff/payroll')
   async getPayrollRuns(
     @CurrentUser() user: CurrentUserPayload,
@@ -174,8 +199,7 @@ export class StaffController {
     return this.staffService.getPayrollRuns(user.tenantId, queryDto);
   }
 
-  @RequirePermission('staff.update')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'ACCOUNTANT')
+  @RequirePermission('payroll.generate')
   @Post('/staff/payroll/generate')
   @HttpCode(HttpStatus.CREATED)
   async generatePayroll(
@@ -186,8 +210,7 @@ export class StaffController {
     return this.staffService.generatePayroll(user.tenantId, dto);
   }
 
-  @RequirePermission('staff.update')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'ACCOUNTANT')
+  @RequirePermission('payroll.pay')
   @Patch('/staff/payroll/:payrollId/pay')
   async markPayrollPaid(
     @CurrentUser() user: CurrentUserPayload,
@@ -196,30 +219,28 @@ export class StaffController {
     return this.staffService.markPayrollPaid(user.tenantId, payrollId);
   }
 
-  @RequirePermission('staff.view')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'ACCOUNTANT')
+  @RequirePermission('payroll.view', 'hr.settings.manage')
   @Get('/staff/payroll/schedule')
   async getPayrollSchedule(@CurrentUser() user: CurrentUserPayload) {
     return this.staffService.getPayrollSchedule(user.tenantId);
   }
 
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN')
+  @RequirePermission('payroll.generate')
   @Post('/staff/payroll/run-due')
   @HttpCode(HttpStatus.OK)
   async runDueAutoPayrolls(@CurrentUser() user: CurrentUserPayload) {
-    const scopeTenant = user.roleKey === 'PLATFORM_OWNER' ? undefined : user.tenantId;
+    const isPlatformOwner = Boolean(user.isPlatformOwner || user.roleKey === 'PLATFORM_OWNER');
+    const scopeTenant = isPlatformOwner ? undefined : assertTenantId(user.tenantId);
     return this.staffService.processDueAutoPayrolls(undefined, scopeTenant);
   }
 
-  @RequirePermission('staff.view')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'ACCOUNTANT')
+  @RequirePermission('hr.settings.manage', 'leave.approve', 'staff.view')
   @Get('/staff/leave-templates')
   async getLeaveTemplates(@CurrentUser() user: CurrentUserPayload) {
     return { items: await this.staffService.getLeaveTemplates(user.tenantId) };
   }
 
-  @RequirePermission('staff.update')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN')
+  @RequirePermission('hr.settings.manage')
   @Post('/staff/leave-templates')
   @HttpCode(HttpStatus.CREATED)
   async createLeaveTemplate(
@@ -230,8 +251,7 @@ export class StaffController {
     return this.staffService.createLeaveTemplate(user.tenantId, dto);
   }
 
-  @RequirePermission('staff.update')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN')
+  @RequirePermission('hr.settings.manage')
   @Put('/staff/leave-templates/:templateId')
   async updateLeaveTemplate(
     @CurrentUser() user: CurrentUserPayload,
@@ -242,8 +262,7 @@ export class StaffController {
     return this.staffService.updateLeaveTemplate(user.tenantId, templateId, dto);
   }
 
-  @RequirePermission('staff.update')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN')
+  @RequirePermission('hr.settings.manage')
   @Delete('/staff/leave-templates/:templateId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async deleteLeaveTemplate(
@@ -253,8 +272,7 @@ export class StaffController {
     await this.staffService.deleteLeaveTemplate(user.tenantId, templateId);
   }
 
-  @RequirePermission('staff.update')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN')
+  @RequirePermission('hr.settings.manage', 'staff.update')
   @Post('/staff/leave-templates/:templateId/assign')
   @HttpCode(HttpStatus.OK)
   async assignLeaveTemplate(
@@ -266,15 +284,13 @@ export class StaffController {
     return this.staffService.assignLeaveTemplate(user.tenantId, templateId, dto);
   }
 
-  @RequirePermission('staff.view')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'ACCOUNTANT')
+  @RequirePermission('payroll.view', 'hr.settings.manage')
   @Get('/staff/salary-templates')
   async getSalaryTemplates(@CurrentUser() user: CurrentUserPayload) {
     return { items: await this.staffService.getSalaryTemplates(user.tenantId) };
   }
 
-  @RequirePermission('staff.update')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN')
+  @RequirePermission('hr.settings.manage')
   @Post('/staff/salary-templates')
   @HttpCode(HttpStatus.CREATED)
   async createSalaryTemplate(
@@ -285,8 +301,7 @@ export class StaffController {
     return this.staffService.createSalaryTemplate(user.tenantId, dto);
   }
 
-  @RequirePermission('staff.update')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN')
+  @RequirePermission('hr.settings.manage')
   @Put('/staff/salary-templates/:templateId')
   async updateSalaryTemplate(
     @CurrentUser() user: CurrentUserPayload,
@@ -297,8 +312,7 @@ export class StaffController {
     return this.staffService.updateSalaryTemplate(user.tenantId, templateId, dto);
   }
 
-  @RequirePermission('staff.update')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN')
+  @RequirePermission('hr.settings.manage')
   @Delete('/staff/salary-templates/:templateId')
   @HttpCode(HttpStatus.NO_CONTENT)
   async deleteSalaryTemplate(
@@ -308,8 +322,7 @@ export class StaffController {
     await this.staffService.deleteSalaryTemplate(user.tenantId, templateId);
   }
 
-  @RequirePermission('staff.update')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN')
+  @RequirePermission('hr.settings.manage')
   @Post('/staff/salary-templates/:templateId/assign')
   @HttpCode(HttpStatus.OK)
   async assignSalaryTemplate(
@@ -363,7 +376,6 @@ export class StaffController {
   }
 
   @RequirePermission('users.manage')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN')
   @Post('/staff/:staffId/reset-password')
   @HttpCode(HttpStatus.OK)
   async resetStaffPassword(
@@ -374,6 +386,7 @@ export class StaffController {
   }
 
   @Endpoint('LEAVE_APPLY')
+  @RequirePermission('leave.apply', 'leave.approve')
   @Post('/leaves')
   @HttpCode(HttpStatus.CREATED)
   async applyLeave(
@@ -381,10 +394,11 @@ export class StaffController {
     @Body() body: unknown,
   ) {
     const dto = validate<LeaveApplyDto>(LeaveApplySchema, body);
-    return this.staffService.applyLeave(user.tenantId, user.userId, dto, user.roleKey);
+    return this.staffService.applyLeave(user.tenantId, user.userId, dto, user);
   }
 
   @Endpoint('LEAVES_LIST')
+  @RequirePermission('leave.apply', 'leave.approve')
   @Get('/leaves')
   async getLeaves(
     @CurrentUser() user: CurrentUserPayload,
@@ -407,6 +421,7 @@ export class StaffController {
   }
 
   @Endpoint('LEAVE_CANCEL')
+  @RequirePermission('leave.apply', 'leave.approve')
   @Post('/leaves/:leaveId/cancel')
   @HttpCode(HttpStatus.NO_CONTENT)
   async cancelLeave(

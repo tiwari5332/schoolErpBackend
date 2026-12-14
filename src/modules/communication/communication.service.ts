@@ -7,6 +7,27 @@ import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
 import { assertTenantId } from '../../common/tenant-guard.util';
 import {
+  dispatchInAppNotifications,
+  resolveLinkedStudentClassIds,
+  resolveTargetUserIds,
+  resolveTeacherAssignedClassIds,
+} from '../../common/notification.util';
+
+const ADMIN_ROLE_KEYS = new Set([
+  'PLATFORM_OWNER',
+  'SUPER_ADMIN',
+  'ADMIN',
+  'SCHOOL_ADMIN',
+  'PRINCIPAL',
+]);
+
+export interface CommunicationActor {
+  userId?: string;
+  roleKey?: string;
+  permissions?: string[];
+  isPlatformOwner?: boolean;
+}
+import {
   NoticesQueryDto,
   NoticeCreateDto,
   NoticeRecipientCountDto,
@@ -52,25 +73,99 @@ export class CommunicationService {
   // NOTICES
   // ----------------------------------------------------
 
-  async getNotices(tenantId: string, query: NoticesQueryDto) {
+  async getNotices(tenantId: string, query: NoticesQueryDto, actor?: CommunicationActor) {
+    const safeTenantId = assertTenantId(tenantId);
     const { page, pageSize, targetAudience } = query;
     const skip = (page - 1) * pageSize;
 
-    const where: any = { tenantId };
-    if (targetAudience) where.targetAudience = targetAudience;
+    const roleKey = String(actor?.roleKey || '').trim().toUpperCase();
+    const isAdmin =
+      !actor ||
+      Boolean(actor.isPlatformOwner) ||
+      ADMIN_ROLE_KEYS.has(roleKey);
 
-    const [notices, total] = await Promise.all([
+    if (isAdmin) {
+      const where: any = { tenantId: safeTenantId };
+      if (targetAudience) where.targetAudience = targetAudience;
+
+      const [notices, total] = await Promise.all([
+        this.prisma.saasNotice.findMany({
+          where,
+          orderBy: { publishedAt: 'desc' },
+          skip,
+          take: pageSize,
+        }),
+        this.prisma.saasNotice.count({ where }),
+      ]);
+
+      return {
+        items: notices.map((n) => ({
+          id: n.id,
+          title: n.title,
+          body: n.body,
+          targetAudience: n.targetAudience,
+          targetClassIds: Array.isArray(n.targetClassIds) ? n.targetClassIds : [],
+          channels: Array.isArray(n.channels) ? n.channels : [],
+          recipientCount: n.recipientCount,
+          publishedAt: n.publishedAt.toISOString(),
+        })),
+        meta: createPaginationMeta(page, pageSize, total),
+      };
+    }
+
+    const isPortalUser = roleKey === 'PARENT' || roleKey === 'STUDENT';
+    const [candidates, scopedClassIds] = await Promise.all([
       this.prisma.saasNotice.findMany({
-        where,
+        where: {
+          tenantId: safeTenantId,
+          ...(targetAudience ? { targetAudience } : {}),
+        },
         orderBy: { publishedAt: 'desc' },
-        skip,
-        take: pageSize,
+        take: 500,
       }),
-      this.prisma.saasNotice.count({ where }),
+      isPortalUser
+        ? resolveLinkedStudentClassIds(this.prisma, safeTenantId, actor).then((ids) => new Set(ids))
+        : resolveTeacherAssignedClassIds(this.prisma, safeTenantId, actor?.userId),
     ]);
 
+    const visible = (candidates || []).filter((n: any) => {
+      if (n.tenantId !== undefined && n.tenantId !== safeTenantId) return false;
+      const status = String(n.status || 'PUBLISHED').trim().toUpperCase();
+      if (status === 'DRAFT' && n.publishedBy !== actor?.userId) return false;
+
+      const aud = String(n.targetAudience || 'ALL').trim().toUpperCase();
+      if (targetAudience && aud !== String(targetAudience).trim().toUpperCase()) {
+        return false;
+      }
+
+      if (isPortalUser) {
+        if (['ALL', 'STUDENTS', 'PARENTS'].includes(aud)) return true;
+        if (aud === 'CLASS') {
+          const classIds = Array.isArray(n.targetClassIds) ? n.targetClassIds.map(String) : [];
+          return classIds.some((cid: string) => scopedClassIds.has(cid));
+        }
+        return false;
+      }
+
+      // Non-admin staff / teacher visibility
+      if (actor?.userId && n.publishedBy === actor.userId) return true;
+      if (aud === 'ALL' || aud === 'STAFF') return true;
+      if (aud === 'CLASS') {
+        const classIds = Array.isArray(n.targetClassIds) ? n.targetClassIds.map(String) : [];
+        return classIds.some((cid: string) => scopedClassIds.has(cid));
+      }
+      return false;
+    });
+
+    visible.sort((a: any, b: any) => {
+      const ta = a.publishedAt ? new Date(a.publishedAt).getTime() : 0;
+      const tb = b.publishedAt ? new Date(b.publishedAt).getTime() : 0;
+      return tb - ta;
+    });
+
+    const paged = visible.slice(skip, skip + pageSize);
     return {
-      items: notices.map((n) => ({
+      items: paged.map((n: any) => ({
         id: n.id,
         title: n.title,
         body: n.body,
@@ -78,9 +173,9 @@ export class CommunicationService {
         targetClassIds: Array.isArray(n.targetClassIds) ? n.targetClassIds : [],
         channels: Array.isArray(n.channels) ? n.channels : [],
         recipientCount: n.recipientCount,
-        publishedAt: n.publishedAt.toISOString(),
+        publishedAt: (n.publishedAt instanceof Date ? n.publishedAt : new Date(n.publishedAt)).toISOString(),
       })),
-      meta: createPaginationMeta(page, pageSize, total),
+      meta: createPaginationMeta(page, pageSize, visible.length),
     };
   }
 
@@ -156,13 +251,14 @@ export class CommunicationService {
   }
 
   async createNotice(tenantId: string, userId: string, dto: NoticeCreateDto) {
+    const safeTenantId = assertTenantId(tenantId);
     const targetAudience = dto.targetAudience || 'ALL';
-    const recipientCount = await this.calculateRecipientCount(tenantId, {
+    const recipientCount = await this.calculateRecipientCount(safeTenantId, {
       targetAudience,
       targetClassIds: dto.targetClassIds,
     });
 
-    const prefs = await this.getChannelPreferences(tenantId);
+    const prefs = await this.getChannelPreferences(safeTenantId);
     const requested = Array.isArray(dto.channels) && dto.channels.length > 0 ? dto.channels : ['EMAIL'];
     const isChannelEnabled = (ch: string) => {
       const up = String(ch).toUpperCase();
@@ -186,11 +282,11 @@ export class CommunicationService {
 
     const channels = enabledRequested.length > 0 ? Array.from(new Set(enabledRequested)) : prefs.emailEnabled ? ['EMAIL'] : [];
 
-    const ntcId = await this.idGen.nextId('NTC', tenantId);
+    const ntcId = await this.idGen.nextId('NTC', safeTenantId);
     const notice = await this.prisma.saasNotice.create({
       data: {
         id: ntcId,
-        tenantId,
+        tenantId: safeTenantId,
         title: dto.title,
         body: dto.body,
         targetAudience,
@@ -203,31 +299,51 @@ export class CommunicationService {
       },
     });
 
+    // Always fan out in-app SaasNotification rows to all targeted active users
+    const inAppDispatchPromise = resolveTargetUserIds(this.prisma, safeTenantId, {
+      targetAudience,
+      targetClassIds: dto.targetClassIds,
+    })
+      .then((userIds) =>
+        dispatchInAppNotifications(this.prisma, this.idGen, safeTenantId, {
+          userIds,
+          title: dto.title,
+          body: dto.body,
+          type: 'NOTICE',
+          link: '/notices',
+        }),
+      )
+      .catch(() => ({ count: 0 }));
+
     let emailsAttempted = 0;
     let emailsDelivered = 0;
-    if (this.mailService && prefs.emailEnabled && channels.includes('EMAIL')) {
-      const [tenant, recipientEmails] = await Promise.all([
-        this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { name: true } }) ?? Promise.resolve(null),
-        this.resolveAudienceEmails(tenantId, targetAudience, dto.targetClassIds),
-      ]);
-      emailsAttempted = recipientEmails.length;
-      if (recipientEmails.length > 0) {
-        const results = await Promise.allSettled(
-          recipientEmails.map((to) =>
-            this.mailService!.sendNotificationEmail({
-              tenantId,
-              to,
-              subject: dto.title,
-              schoolName: tenant?.name,
-              badgeText: `School Circular • ${targetAudience}`,
-              heading: dto.title,
-              body: dto.body,
-            }),
-          ),
-        );
-        emailsDelivered = results.filter((r) => r.status === 'fulfilled' && r.value).length;
+    const emailDispatchPromise = (async () => {
+      if (this.mailService && prefs.emailEnabled && channels.includes('EMAIL')) {
+        const [tenant, recipientEmails] = await Promise.all([
+          this.prisma.tenant?.findFirst({ where: { id: safeTenantId }, select: { name: true } }) ?? Promise.resolve(null),
+          this.resolveAudienceEmails(safeTenantId, targetAudience, dto.targetClassIds),
+        ]);
+        emailsAttempted = recipientEmails.length;
+        if (recipientEmails.length > 0) {
+          const results = await Promise.allSettled(
+            recipientEmails.map((to) =>
+              this.mailService!.sendNotificationEmail({
+                tenantId: safeTenantId,
+                to,
+                subject: dto.title,
+                schoolName: tenant?.name,
+                badgeText: `School Circular • ${targetAudience}`,
+                heading: dto.title,
+                body: dto.body,
+              }),
+            ),
+          );
+          emailsDelivered = results.filter((r) => r.status === 'fulfilled' && r.value).length;
+        }
       }
-    }
+    })();
+
+    await Promise.all([inAppDispatchPromise, emailDispatchPromise]);
 
     return {
       id: notice.id,
@@ -600,22 +716,68 @@ export class CommunicationService {
     return { success: true };
   }
 
-  async getPortalNotices(tenantId: string) {
-    const notices = await this.prisma.saasNotice.findMany({
-      where: {
-        tenantId,
-        targetAudience: { in: ['ALL', 'STUDENTS', 'PARENTS'] },
-      },
-      orderBy: { publishedAt: 'desc' },
-      take: 20,
-    });
+  async getPortalNotices(tenantId: string, actor?: CommunicationActor) {
+    const safeTenantId = assertTenantId(tenantId);
+    const linkedClassIds = actor?.userId
+      ? await resolveLinkedStudentClassIds(this.prisma, safeTenantId, actor)
+      : [];
+    const linkedClassSet = new Set(linkedClassIds);
+
+    const [generalNotices, classNotices] = await Promise.all([
+      this.prisma.saasNotice.findMany({
+        where: {
+          tenantId: safeTenantId,
+          targetAudience: { in: ['ALL', 'STUDENTS', 'PARENTS'] },
+        },
+        orderBy: { publishedAt: 'desc' },
+        take: 20,
+      }),
+      linkedClassSet.size > 0
+        ? this.prisma.saasNotice.findMany({
+            where: {
+              tenantId: safeTenantId,
+              targetAudience: 'CLASS',
+            },
+            orderBy: { publishedAt: 'desc' },
+            take: 100,
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const byId = new Map<string, any>();
+    for (const n of generalNotices || []) {
+      if (n.tenantId !== undefined && n.tenantId !== safeTenantId) continue;
+      if (String((n as any).status || 'PUBLISHED').trim().toUpperCase() === 'DRAFT') continue;
+      const aud = String(n.targetAudience || 'ALL').trim().toUpperCase();
+      if (!['ALL', 'STUDENTS', 'PARENTS'].includes(aud)) continue;
+      byId.set(n.id, n);
+    }
+    for (const n of classNotices || []) {
+      if (n.tenantId !== undefined && n.tenantId !== safeTenantId) continue;
+      if (String((n as any).status || 'PUBLISHED').trim().toUpperCase() === 'DRAFT') continue;
+      if (String(n.targetAudience || '').trim().toUpperCase() !== 'CLASS') continue;
+      const targetClassIds = Array.isArray(n.targetClassIds) ? n.targetClassIds.map(String) : [];
+      if (targetClassIds.some((cid: string) => linkedClassSet.has(cid))) {
+        byId.set(n.id, n);
+      }
+    }
+
+    const merged = Array.from(byId.values())
+      .sort((a, b) => {
+        const ta = a.publishedAt ? new Date(a.publishedAt).getTime() : 0;
+        const tb = b.publishedAt ? new Date(b.publishedAt).getTime() : 0;
+        return tb - ta;
+      })
+      .slice(0, 20);
 
     return {
-      items: notices.map((n) => ({
+      items: merged.map((n) => ({
         id: n.id,
         title: n.title,
         body: n.body,
-        publishedAt: n.publishedAt.toISOString(),
+        targetAudience: n.targetAudience || 'ALL',
+        targetClassIds: Array.isArray(n.targetClassIds) ? n.targetClassIds : [],
+        publishedAt: (n.publishedAt instanceof Date ? n.publishedAt : new Date(n.publishedAt)).toISOString(),
         attachments: Array.isArray(n.attachments) ? n.attachments : [],
       })),
     };

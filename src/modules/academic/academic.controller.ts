@@ -357,7 +357,7 @@ export class AcademicController {
   // DEPARTMENTS
   // ----------------------------------------------------
 
-  @RequirePermission('academic.view')
+  @RequirePermission('academic.view', 'staff.view', 'hr.settings.manage')
   @Get('/academic/departments')
   async getDepartments(
     @CurrentUser() user: CurrentUserPayload,
@@ -366,7 +366,7 @@ export class AcademicController {
     return this.academicService.getDepartments(user.tenantId, status);
   }
 
-  @RequirePermission('academic.view')
+  @RequirePermission('academic.view', 'staff.view', 'hr.settings.manage')
   @Get('/departments')
   async getDepartmentsAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -375,7 +375,7 @@ export class AcademicController {
     return this.academicService.getDepartments(user.tenantId, status);
   }
 
-  @RequirePermission('academic.view')
+  @RequirePermission('academic.view', 'staff.view', 'hr.settings.manage')
   @Get('/staff/departments')
   async getStaffDepartmentsAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -384,7 +384,7 @@ export class AcademicController {
     return this.academicService.getDepartments(user.tenantId, status);
   }
 
-  @RequirePermission('academic.view')
+  @RequirePermission('academic.view', 'staff.view', 'hr.settings.manage')
   @Get('/academic/departments/:id')
   async getDepartment(
     @CurrentUser() user: CurrentUserPayload,
@@ -393,7 +393,7 @@ export class AcademicController {
     return this.academicService.getDepartment(user.tenantId, id);
   }
 
-  @RequirePermission('academic.view')
+  @RequirePermission('academic.view', 'staff.view', 'hr.settings.manage')
   @Get('/departments/:id')
   async getDepartmentAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -402,7 +402,7 @@ export class AcademicController {
     return this.academicService.getDepartment(user.tenantId, id);
   }
 
-  @RequirePermission('academic.manage')
+  @RequirePermission('academic.manage', 'staff.update', 'hr.settings.manage')
   @Post('/academic/departments')
   @HttpCode(HttpStatus.CREATED)
   async createDepartment(
@@ -413,7 +413,7 @@ export class AcademicController {
     return this.academicService.createDepartment(user.tenantId, dto);
   }
 
-  @RequirePermission('academic.manage')
+  @RequirePermission('academic.manage', 'staff.update', 'hr.settings.manage')
   @Post('/departments')
   @HttpCode(HttpStatus.CREATED)
   async createDepartmentAlias(
@@ -424,7 +424,7 @@ export class AcademicController {
     return this.academicService.createDepartment(user.tenantId, dto);
   }
 
-  @RequirePermission('academic.manage')
+  @RequirePermission('academic.manage', 'staff.update', 'hr.settings.manage')
   @Post('/staff/departments')
   @HttpCode(HttpStatus.CREATED)
   async createStaffDepartmentAlias(
@@ -435,7 +435,7 @@ export class AcademicController {
     return this.academicService.createDepartment(user.tenantId, dto);
   }
 
-  @RequirePermission('academic.manage')
+  @RequirePermission('academic.manage', 'staff.update', 'hr.settings.manage')
   @Put('/academic/departments/:id')
   async updateDepartment(
     @CurrentUser() user: CurrentUserPayload,
@@ -446,7 +446,7 @@ export class AcademicController {
     return this.academicService.updateDepartment(user.tenantId, id, dto);
   }
 
-  @RequirePermission('academic.manage')
+  @RequirePermission('academic.manage', 'staff.update', 'hr.settings.manage')
   @Put('/departments/:id')
   async updateDepartmentAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -457,7 +457,7 @@ export class AcademicController {
     return this.academicService.updateDepartment(user.tenantId, id, dto);
   }
 
-  @RequirePermission('academic.manage')
+  @RequirePermission('academic.manage', 'staff.update', 'hr.settings.manage')
   @Put('/staff/departments/:id')
   async updateStaffDepartmentAlias(
     @CurrentUser() user: CurrentUserPayload,
@@ -468,7 +468,7 @@ export class AcademicController {
     return this.academicService.updateDepartment(user.tenantId, id, dto);
   }
 
-  @RequirePermission('academic.manage')
+  @RequirePermission('academic.manage', 'staff.update', 'hr.settings.manage')
   @Delete('/academic/departments/:id')
   @HttpCode(HttpStatus.OK)
   async deleteDepartment(
@@ -478,7 +478,7 @@ export class AcademicController {
     return this.academicService.deleteDepartment(user.tenantId, id);
   }
 
-  @RequirePermission('academic.manage')
+  @RequirePermission('academic.manage', 'staff.update', 'hr.settings.manage')
   @Delete('/departments/:id')
   @HttpCode(HttpStatus.OK)
   async deleteDepartmentAlias(
@@ -488,7 +488,7 @@ export class AcademicController {
     return this.academicService.deleteDepartment(user.tenantId, id);
   }
 
-  @RequirePermission('academic.manage')
+  @RequirePermission('academic.manage', 'staff.update', 'hr.settings.manage')
   @Delete('/staff/departments/:id')
   @HttpCode(HttpStatus.OK)
   async deleteStaffDepartmentAlias(

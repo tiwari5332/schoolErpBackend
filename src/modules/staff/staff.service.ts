@@ -4,12 +4,14 @@ import crypto from 'crypto';
 import cron, { ScheduledTask } from 'node-cron';
 import { PrismaService } from '../../infra/db/prisma.service';
 import { MailService } from '../../infra/mail/mail.service';
+import { DocumentsService } from '../documents/documents.service';
 import { env } from '../../config/env.config';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
 import { assertTenantId } from '../../common/tenant-guard.util';
+import { dispatchInAppNotifications, resolveStaffUserIds } from '../../common/notification.util';
 import {
   StaffQueryDto,
   StaffCreateDto,
@@ -19,6 +21,7 @@ import {
   LeavesListQueryDto,
   LeaveDecideDto,
   PayrollQueryDto,
+  MyPayslipsQueryDto,
   PayrollGenerateDto,
   StaffSettingsDto,
   SalaryTemplateUpsertDto,
@@ -188,6 +191,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     private readonly clock: Clock,
     private readonly idGen: IdGenerator,
     @Optional() private readonly mailService?: MailService,
+    @Optional() private readonly documentsService?: DocumentsService,
   ) {}
 
   onModuleInit() {
@@ -1399,7 +1403,32 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   // LEAVES
   // ----------------------------------------------------
 
-  async applyLeave(tenantId: string, userId: string, dto: LeaveApplyDto, roleKey?: string) {
+  private hasElevatedRole(actor?: { roleKey?: string; isPlatformOwner?: boolean }): boolean {
+    if (actor?.isPlatformOwner) return true;
+    const role = String(actor?.roleKey || '').toUpperCase();
+    return role === 'PLATFORM_OWNER' || role === 'SUPER_ADMIN';
+  }
+
+  private hasActorPermission(
+    actor: { roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean } | undefined,
+    requiredPermissions: string[],
+    legacyFallbackRoles: string[],
+  ): boolean {
+    if (!actor) return false;
+    if (this.hasElevatedRole(actor)) return true;
+    if (Array.isArray(actor.permissions)) {
+      return requiredPermissions.some((p) => actor.permissions!.includes(p));
+    }
+    const role = String(actor.roleKey || '').toUpperCase();
+    return legacyFallbackRoles.includes(role);
+  }
+
+  async applyLeave(
+    tenantId: string,
+    userId: string,
+    dto: LeaveApplyDto,
+    actorOrRoleKey?: string | { userId?: string; roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean },
+  ) {
     assertTenantId(tenantId);
     if (dto.fromDate > dto.toDate) {
       throw new DomainError('VALIDATION_ERROR', 'toDate cannot be before fromDate');
@@ -1407,18 +1436,28 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
 
     const staff = dto.staffId
       ? await this.prisma.saasStaff.findFirst({ where: { id: dto.staffId, tenantId } })
-      : await this.prisma.saasStaff.findFirst({ where: { tenantId, userId } });
+      : await this.resolveMyStaff(tenantId, userId);
     if (!staff && dto.staffId) {
       throw new DomainError('NOT_FOUND', 'Staff member not found');
     }
-    if (
-      dto.staffId &&
-      staff &&
-      roleKey &&
-      !['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL'].includes(roleKey.toUpperCase()) &&
-      staff.userId !== userId
-    ) {
-      throw new DomainError('FORBIDDEN', 'You can only apply leave for your own staff profile');
+
+    const actor =
+      typeof actorOrRoleKey === 'string'
+        ? { userId, roleKey: actorOrRoleKey }
+        : actorOrRoleKey;
+    const canApplyForOthers =
+      !actor ||
+      this.hasActorPermission(
+        actor,
+        ['leave.approve', 'staff.update'],
+        ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL'],
+      );
+
+    if (dto.staffId && staff && !canApplyForOthers && staff.userId !== userId) {
+      const ownStaff = await this.resolveMyStaff(tenantId, userId);
+      if (!ownStaff || ownStaff.id !== staff.id) {
+        throw new DomainError('FORBIDDEN', 'You can only apply leave for your own staff profile');
+      }
     }
 
     const staffId = staff ? staff.id : `stf_${userId}`;
@@ -1452,7 +1491,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   async getLeaves(
     tenantId: string,
     query: LeavesListQueryDto,
-    actor?: { userId?: string; roleKey?: string; permissions?: string[] },
+    actor?: { userId?: string; roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean },
   ) {
     assertTenantId(tenantId);
     const { page, pageSize, status, staffId, from, to } = query;
@@ -1465,10 +1504,11 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     if (to) where.toDate = { lte: to };
 
     if (actor?.userId) {
-      const role = String(actor.roleKey || '').toUpperCase();
-      const canViewAll =
-        ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL'].includes(role) ||
-        (Array.isArray(actor.permissions) && actor.permissions.includes('leave.approve'));
+      const canViewAll = this.hasActorPermission(
+        actor,
+        ['leave.approve'],
+        ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL'],
+      );
       if (!canViewAll) {
         const ownStaff = await this.resolveMyStaff(tenantId, actor.userId);
         where.staffId = ownStaff ? ownStaff.id : `stf_${actor.userId}`;
@@ -1510,22 +1550,40 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       },
     });
 
-    if (this.mailService && this.prisma.saasStaff?.findFirst) {
-      const [staff, tenant] = await Promise.all([
-        this.prisma.saasStaff.findFirst({ where: { id: leave.staffId, tenantId } }),
-        this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { name: true } }) ?? Promise.resolve(null),
-      ]);
-      if (staff?.email) {
-        await this.mailService.sendNotificationEmail({
-          to: staff.email,
-          schoolName: tenant?.name,
-          badgeText: `Leave ${dto.decision}`,
-          subject: `Leave Request ${dto.decision} (${leave.fromDate} to ${leave.toDate})`,
-          heading: `Your Leave Request was ${dto.decision}`,
-          body: `Dear ${staff.fullName},\n\nYour ${leave.type} leave request from ${leave.fromDate} to ${leave.toDate} has been ${dto.decision}.${dto.note ? `\n\nRemarks: ${dto.note}` : ''}`,
-        });
-      }
-    }
+    const [staff, tenant] = await Promise.all([
+      this.prisma.saasStaff?.findFirst
+        ? this.prisma.saasStaff.findFirst({ where: { id: leave.staffId, tenantId } }).catch(() => null)
+        : Promise.resolve(null),
+      this.mailService && this.prisma.tenant?.findFirst
+        ? this.prisma.tenant.findFirst({ where: { id: tenantId }, select: { name: true } }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    const staffUserIds = await resolveStaffUserIds(this.prisma, tenantId, leave.staffId, staff, {
+      allowOnLeave: true,
+    });
+
+    await Promise.all([
+      dispatchInAppNotifications(this.prisma, this.idGen, tenantId, {
+        userIds: staffUserIds,
+        title: `Leave Request ${dto.decision}`,
+        body: `Your ${leave.type} leave request (${leave.fromDate} to ${leave.toDate}) was ${dto.decision}.${dto.note ? ` Remarks: ${dto.note}` : ''}`,
+        type: 'LEAVE',
+        link: '/leaves',
+      }).catch(() => {}),
+      this.mailService && staff?.email
+        ? this.mailService
+            .sendNotificationEmail({
+              to: staff.email,
+              schoolName: tenant?.name,
+              badgeText: `Leave ${dto.decision}`,
+              subject: `Leave Request ${dto.decision} (${leave.fromDate} to ${leave.toDate})`,
+              heading: `Your Leave Request was ${dto.decision}`,
+              body: `Dear ${staff.fullName},\n\nYour ${leave.type} leave request from ${leave.fromDate} to ${leave.toDate} has been ${dto.decision}.${dto.note ? `\n\nRemarks: ${dto.note}` : ''}`,
+            })
+            .catch(() => false)
+        : Promise.resolve(false),
+    ]);
 
     return this.formatLeave(updated);
   }
@@ -1533,7 +1591,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   async cancelLeave(
     tenantId: string,
     leaveId: string,
-    actor?: { userId?: string; roleKey?: string },
+    actor?: { userId?: string; roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean },
   ) {
     assertTenantId(tenantId);
     const leave = await this.prisma.saasLeave.findFirst({
@@ -1544,17 +1602,30 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     }
 
     if (actor) {
-      const role = String(actor.roleKey || '').toUpperCase();
-      const isAdmin = ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL'].includes(role);
-      if (!isAdmin) {
-        const ownStaff = await this.prisma.saasStaff.findFirst({
-          where: { tenantId, userId: actor.userId },
-        });
+      const canCancelAny = this.hasActorPermission(
+        actor,
+        ['leave.approve'],
+        ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL'],
+      );
+      if (!canCancelAny) {
+        const ownStaff = actor.userId ? await this.resolveMyStaff(tenantId, actor.userId) : null;
         const ownId = ownStaff?.id || `stf_${actor.userId}`;
         if (leave.staffId !== ownId) {
           throw new DomainError('FORBIDDEN', 'You can only cancel your own leave requests');
         }
       }
+    }
+
+    const actorRole = String(actor?.roleKey || '').toUpperCase();
+    const isAdmin =
+      Boolean(actor?.isPlatformOwner) ||
+      ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL'].includes(actorRole);
+
+    if (!isAdmin && leave.status !== 'PENDING') {
+      throw new DomainError(
+        'FORBIDDEN',
+        'Only pending leave requests can be cancelled by staff',
+      );
     }
 
     await this.prisma.saasLeave.update({
@@ -1737,6 +1808,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getPayrollRuns(tenantId: string, query: PayrollQueryDto) {
+    assertTenantId(tenantId);
     if (!(await this.ensureHrTables())) {
       return { items: [], meta: { page: 1, pageSize: 50, total: 0, totalPages: 0 } };
     }
@@ -1784,6 +1856,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async generatePayroll(tenantId: string, dto: PayrollGenerateDto, opts: { autoGenerated?: boolean } = {}) {
+    assertTenantId(tenantId);
     await this.ensureHrTables();
     const staffWhere: any = { tenantId, status: { in: ['ACTIVE', 'ON_LEAVE'] } };
     if (dto.staffId) staffWhere.id = dto.staffId;
@@ -1850,6 +1923,24 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
             }
           : this.parseSalaryComponents(s.salaryGrade);
       const fullGross = fullBasic + fullAllowances;
+
+      const rawEarningComponents: Array<{ label: string; amount: number }> =
+        salaryCfg && Array.isArray(salaryCfg.components)
+          ? salaryCfg.components
+              .filter((c: any) => c.type === 'EARNING')
+              .map((c: any) => ({ label: String(c.name || 'Allowance'), amount: Number(c.computedAmount || 0) }))
+          : fullAllowances > 0
+            ? [{ label: 'Allowances', amount: fullAllowances }]
+            : [];
+
+      const rawDeductionComponents: Array<{ label: string; amount: number }> =
+        salaryCfg && Array.isArray(salaryCfg.components)
+          ? salaryCfg.components
+              .filter((c: any) => c.type === 'DEDUCTION')
+              .map((c: any) => ({ label: String(c.name || 'Deduction'), amount: Number(c.computedAmount || 0) }))
+          : fixedDeductions > 0
+            ? [{ label: 'Standard Deductions', amount: fixedDeductions }]
+            : [];
 
       // Eligible scheduled working dates after joining date
       const eligibleDates =
@@ -1954,7 +2045,52 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       const totalDeductions = adjustedFixedDeductions + lopDeduction;
       const netSalary = Math.max(0, eligibleGross - totalDeductions);
 
+      const itemizedEarnings: Array<{ label: string; amount: number }> = [
+        { label: 'Basic Pay', amount: proratedBasic },
+      ];
+      for (const comp of rawEarningComponents) {
+        const amt = Math.round(comp.amount * eligibleRatio);
+        if (amt > 0) itemizedEarnings.push({ label: comp.label, amount: amt });
+      }
+      if (itemizedEarnings.length === 1 && proratedAllowances > 0) {
+        itemizedEarnings.push({ label: 'Allowances', amount: proratedAllowances });
+      } else if (itemizedEarnings.length > 1) {
+        const currentAllowanceSum = itemizedEarnings.slice(1).reduce((sum, e) => sum + e.amount, 0);
+        const roundingDiff = proratedAllowances - currentAllowanceSum;
+        if (roundingDiff !== 0 && Math.abs(roundingDiff) <= rawEarningComponents.length) {
+          itemizedEarnings[itemizedEarnings.length - 1].amount = Math.max(
+            0,
+            itemizedEarnings[itemizedEarnings.length - 1].amount + roundingDiff,
+          );
+        }
+      }
+
+      const dedRatio = paidDays <= 0 ? 0 : Math.min(1, paidRatio);
+      const itemizedDeductions: Array<{ label: string; amount: number }> = [];
+      for (const comp of rawDeductionComponents) {
+        const amt = Math.round(comp.amount * dedRatio);
+        if (amt > 0) itemizedDeductions.push({ label: comp.label, amount: amt });
+      }
+      if (itemizedDeductions.length === 0 && adjustedFixedDeductions > 0) {
+        itemizedDeductions.push({ label: 'Standard Deductions', amount: adjustedFixedDeductions });
+      } else if (itemizedDeductions.length > 0) {
+        const currentDedSum = itemizedDeductions.reduce((sum, d) => sum + d.amount, 0);
+        const roundingDiff = adjustedFixedDeductions - currentDedSum;
+        if (roundingDiff !== 0 && Math.abs(roundingDiff) <= rawDeductionComponents.length) {
+          itemizedDeductions[itemizedDeductions.length - 1].amount = Math.max(
+            0,
+            itemizedDeductions[itemizedDeductions.length - 1].amount + roundingDiff,
+          );
+        }
+      }
+      if (lopDeduction > 0) {
+        itemizedDeductions.push({ label: 'LOP Deduction', amount: lopDeduction });
+      }
+
       const breakdown = {
+        monthLabel: this.formatMonthLabel(dto.month),
+        earnings: itemizedEarnings,
+        deductions: itemizedDeductions,
         monthWorkingDays: calendar.totalWorkingDays,
         calendarDays: calendar.daysInMonth,
         holidayDays: calendar.holidayDays,
@@ -2096,6 +2232,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getPayrollSchedule(tenantId: string) {
+    assertTenantId(tenantId);
     const settings = await this.getStaffSettings(tenantId);
     const payrollConfig = settings.payrollConfig || DEFAULT_STAFF_SETTINGS.payrollConfig;
     const calc = this.computeScheduleDatesForNow(payrollConfig, this.clock.now());
@@ -2179,6 +2316,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async markPayrollPaid(tenantId: string, payrollId: string) {
+    assertTenantId(tenantId);
     if (!(await this.ensureHrTables())) {
       throw new DomainError('INTERNAL_ERROR', 'Payroll storage unavailable');
     }
@@ -2196,6 +2334,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getStaffSettings(tenantId: string) {
+    assertTenantId(tenantId);
     if (!(await this.ensureHrTables())) return DEFAULT_STAFF_SETTINGS;
     try {
       const rows = await this.prisma.$queryRawUnsafe<any[]>(
@@ -2217,6 +2356,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async saveStaffSettings(tenantId: string, dto: StaffSettingsDto) {
+    assertTenantId(tenantId);
     const current = await this.getStaffSettings(tenantId);
     const merged = {
       designations: dto.designations ?? current.designations,
@@ -2264,6 +2404,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getSalaryTemplates(tenantId: string) {
+    assertTenantId(tenantId);
     if (!(await this.ensureHrTables())) {
       return DEFAULT_SALARY_TEMPLATES.map((tpl, idx) => this.formatSalaryTemplate({ ...tpl, id: `sal_def_${idx + 1}` }));
     }
@@ -2295,6 +2436,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async createSalaryTemplate(tenantId: string, dto: SalaryTemplateUpsertDto) {
+    assertTenantId(tenantId);
     if (!(await this.ensureHrTables())) {
       throw new DomainError('INTERNAL_ERROR', 'Salary template storage unavailable');
     }
@@ -2315,6 +2457,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async updateSalaryTemplate(tenantId: string, templateId: string, dto: SalaryTemplateUpsertDto) {
+    assertTenantId(tenantId);
     if (!(await this.ensureHrTables())) {
       throw new DomainError('INTERNAL_ERROR', 'Salary template storage unavailable');
     }
@@ -2338,6 +2481,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async deleteSalaryTemplate(tenantId: string, templateId: string) {
+    assertTenantId(tenantId);
     if (!(await this.ensureHrTables())) return;
     await this.prisma.$executeRawUnsafe(
       `DELETE FROM saas_salary_templates WHERE id = $1 AND tenant_id = $2`,
@@ -2347,6 +2491,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async assignSalaryTemplate(tenantId: string, templateId: string, dto: SalaryTemplateAssignDto) {
+    assertTenantId(tenantId);
     const templates = await this.getSalaryTemplates(tenantId);
     const tpl = templates.find((t) => t.id === templateId);
     if (!tpl) {
@@ -2404,6 +2549,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async getLeaveTemplates(tenantId: string) {
+    assertTenantId(tenantId);
     if (!(await this.ensureHrTables())) {
       return DEFAULT_LEAVE_TEMPLATES.map((tpl, idx) => this.formatLeaveTemplate({ ...tpl, id: `lvt_def_${idx + 1}` }));
     }
@@ -2434,6 +2580,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async createLeaveTemplate(tenantId: string, dto: LeaveTemplateUpsertDto) {
+    assertTenantId(tenantId);
     if (!(await this.ensureHrTables())) {
       throw new DomainError('INTERNAL_ERROR', 'Leave template storage unavailable');
     }
@@ -2453,6 +2600,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async updateLeaveTemplate(tenantId: string, templateId: string, dto: LeaveTemplateUpsertDto) {
+    assertTenantId(tenantId);
     if (!(await this.ensureHrTables())) {
       throw new DomainError('INTERNAL_ERROR', 'Leave template storage unavailable');
     }
@@ -2475,6 +2623,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async deleteLeaveTemplate(tenantId: string, templateId: string) {
+    assertTenantId(tenantId);
     if (!(await this.ensureHrTables())) return;
     await this.prisma.$executeRawUnsafe(
       `DELETE FROM saas_leave_templates WHERE id = $1 AND tenant_id = $2`,
@@ -2484,6 +2633,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
   }
 
   async assignLeaveTemplate(tenantId: string, templateId: string, dto: LeaveTemplateAssignDto) {
+    assertTenantId(tenantId);
     const templates = await this.getLeaveTemplates(tenantId);
     const tpl = templates.find((t) => t.id === templateId);
     if (!tpl) {
@@ -2876,15 +3026,120 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     return { verified: true };
   }
 
-  async getMyPayslips(tenantId: string, userId: string) {
-    assertTenantId(tenantId);
-    const profile = await this.getMyProfile(tenantId, userId);
+  private formatMonthLabel(month?: string | null): string {
+    const raw = String(month || '').trim();
+    const match = /^(\d{4})-(\d{2})$/.exec(raw);
+    if (!match) return raw;
+    const monthNames = [
+      'January',
+      'February',
+      'March',
+      'April',
+      'May',
+      'June',
+      'July',
+      'August',
+      'September',
+      'October',
+      'November',
+      'December',
+    ];
+    const moIdx = Number(match[2]) - 1;
+    if (moIdx < 0 || moIdx > 11) return raw;
+    return `${monthNames[moIdx]} ${match[1]}`;
+  }
+
+  private formatMyPayslipRun(r: any) {
+    const bd = r.breakdown && typeof r.breakdown === 'object' ? r.breakdown : {};
+    const rawEarnings = Array.isArray(bd.earnings) && bd.earnings.length > 0
+      ? bd.earnings.map((e: any) => ({ label: String(e.label || 'Earning'), amount: Number(e.amount || 0) }))
+      : [
+          { label: 'Basic Pay', amount: Number(r.basic_salary || 0) },
+          ...(Number(r.allowances || 0) > 0
+            ? [{ label: 'Allowances', amount: Number(r.allowances || 0) }]
+            : []),
+        ];
+
+    const storedLopDeduction = Number(bd.lopDeduction ?? 0);
+    const totalDeductionsNum = Number(r.deductions || 0);
+    const fixedDedNum = Number(
+      bd.fixedDeductions ?? Math.max(0, totalDeductionsNum - storedLopDeduction),
+    );
+
+    const rawDeductions =
+      Array.isArray(bd.deductions) && bd.deductions.length > 0
+        ? bd.deductions.map((d: any) => ({ label: String(d.label || 'Deduction'), amount: Number(d.amount || 0) }))
+        : storedLopDeduction > 0
+          ? [
+              ...(fixedDedNum > 0 ? [{ label: 'Standard Deductions', amount: fixedDedNum }] : []),
+              { label: 'LOP Deduction', amount: storedLopDeduction },
+            ]
+          : totalDeductionsNum > 0
+            ? [{ label: 'Deductions', amount: totalDeductionsNum }]
+            : [];
+
+    const workingDays = Number(r.working_days ?? bd.monthWorkingDays ?? 0);
+    const presentDays = Number(r.present_days ?? bd.paidDays ?? 0);
+    const leaveDays = Number(r.leave_days ?? 0);
+    const lopDays = Number(r.lop_days ?? bd.lopDays ?? 0);
+    const payDate =
+      bd.payDate ||
+      (r.paid_at
+        ? r.paid_at instanceof Date
+          ? r.paid_at.toISOString().slice(0, 10)
+          : String(r.paid_at).slice(0, 10)
+        : '');
+
+    const monthLabel =
+      bd.monthLabel && String(bd.monthLabel).trim() && String(bd.monthLabel) !== String(r.month)
+        ? String(bd.monthLabel)
+        : this.formatMonthLabel(r.month);
+
+    return {
+      id: r.id,
+      month: r.month,
+      monthLabel,
+      payDate,
+      status: r.status || 'GENERATED',
+      workingDays,
+      presentDays,
+      leaveDays,
+      lopDays,
+      netPay: Number(r.net_salary || 0),
+      grossPay: Number(r.gross_salary || 0),
+      totalDeductions: totalDeductionsNum,
+      earnings: rawEarnings,
+      deductions: rawDeductions,
+      breakdown: {
+        monthWorkingDays: Number(bd.monthWorkingDays ?? workingDays),
+        holidayDays: Number(bd.holidayDays ?? 0),
+        weeklyOffDays: Number(bd.weeklyOffDays ?? 0),
+        paidDays: Number(bd.paidDays ?? presentDays),
+        paidLeaveDays: Number(bd.paidLeaveDays ?? 0),
+        unpaidLeaveDays: Number(bd.unpaidLeaveDays ?? 0),
+        quotaExcessLopDays: Number(bd.quotaExcessLopDays ?? 0),
+        absentDays: Number(bd.absentDays ?? 0),
+        halfDays: Number(bd.halfDays ?? 0),
+        lateMarks: Number(bd.lateMarks ?? 0),
+        latePenaltyDays: Number(bd.latePenaltyDays ?? 0),
+        fixedDeductions: fixedDedNum,
+        lopDeduction: storedLopDeduction,
+        joiningDateProrated: Boolean(bd.joiningDateProrated ?? false),
+        leaveTemplateName: bd.leaveTemplateName ?? null,
+        payType: bd.payType ?? 'MONTHLY',
+      },
+    };
+  }
+
+  async getMyPayslips(tenantId: string, userId: string, query?: MyPayslipsQueryDto) {
+    const safeTenantId = assertTenantId(tenantId);
+    const profile = await this.getMyProfile(safeTenantId, userId);
     let runs: any[] = [];
     if (await this.ensureHrTables()) {
       try {
         runs = await this.prisma.$queryRawUnsafe<any[]>(
           `SELECT * FROM saas_payroll_runs WHERE tenant_id = $1 AND staff_id = $2 ORDER BY month DESC`,
-          tenantId,
+          safeTenantId,
           profile.id,
         );
       } catch {
@@ -2892,35 +3147,56 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    const slips = (runs || []).map((r) => {
-      const bd = r.breakdown && typeof r.breakdown === 'object' ? r.breakdown : {};
-      const earnings = Array.isArray(bd.earnings)
-        ? bd.earnings
-        : [
-            { label: 'Basic Pay', amount: Number(r.basic_salary || 0) },
-            { label: 'Allowances', amount: Number(r.allowances || 0) },
-          ];
-      const deductions = Array.isArray(bd.deductions)
-        ? bd.deductions
-        : [
-            { label: 'Deductions', amount: Number(r.deductions || 0) },
-          ];
+    const allSlips = (runs || []).map((r) => this.formatMyPayslipRun(r));
 
-      return {
-        id: r.id,
-        month: r.month,
-        monthLabel: bd.monthLabel || r.month,
-        payDate: bd.payDate || (r.paid_at ? String(r.paid_at).slice(0, 10) : ''),
-        netPay: Number(r.net_salary || 0),
-        grossPay: Number(r.gross_salary || 0),
-        totalDeductions: Number(r.deductions || 0),
-        status: r.status || 'GENERATED',
-        earnings,
-        deductions,
-      };
+    const yearSet = new Set<string>();
+    for (const s of allSlips) {
+      const yr = String(s.month || '').slice(0, 4);
+      if (/^\d{4}$/.test(yr)) yearSet.add(yr);
+    }
+    const availableYears = Array.from(yearSet).sort((a, b) => b.localeCompare(a));
+
+    const requestedYear = query?.year ? query.year.trim() : undefined;
+    const rawMonth = query?.month ? query.month.trim() : undefined;
+
+    let selectedMonth: string | null = null;
+    let monthSuffixFilter: string | null = null;
+    let selectedYear: string | null = requestedYear || null;
+
+    if (rawMonth) {
+      if (/^\d{4}-\d{2}$/.test(rawMonth)) {
+        selectedMonth = rawMonth;
+        if (!selectedYear) selectedYear = rawMonth.slice(0, 4);
+      } else {
+        const paddedMonth = rawMonth.padStart(2, '0');
+        if (selectedYear) {
+          selectedMonth = `${selectedYear}-${paddedMonth}`;
+        } else {
+          selectedMonth = paddedMonth;
+          monthSuffixFilter = `-${paddedMonth}`;
+        }
+      }
+    }
+
+    const filteredSlips = allSlips.filter((s) => {
+      const m = String(s.month || '');
+      if (selectedYear && !m.startsWith(`${selectedYear}-`)) {
+        return false;
+      }
+      if (selectedMonth && !monthSuffixFilter && m !== selectedMonth) {
+        return false;
+      }
+      if (monthSuffixFilter && !m.endsWith(monthSuffixFilter)) {
+        return false;
+      }
+      return true;
     });
 
-    const ytdNetPaid = slips.reduce((sum, s) => sum + Number(s.netPay || 0), 0);
+    const ytdTargetYear = selectedYear || availableYears[0] || String(this.clock.now().getFullYear());
+    const ytdNetPaid = allSlips
+      .filter((s) => String(s.month || '').startsWith(`${ytdTargetYear}-`))
+      .reduce((sum, s) => sum + Number(s.netPay || 0), 0);
+    const filteredNetPaid = filteredSlips.reduce((sum, s) => sum + Number(s.netPay || 0), 0);
 
     return {
       staffId: profile.id,
@@ -2928,10 +3204,67 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       panMasked: profile.panMasked,
       uan: profile.uan,
       bankMasked: profile.bankMasked,
+      availableYears,
+      selectedYear,
+      selectedMonth,
       ytdNetPaid,
-      slipsCount: slips.length,
-      items: slips,
+      filteredNetPaid,
+      slipsCount: filteredSlips.length,
+      items: filteredSlips,
     };
+  }
+
+  async downloadMyPayslipPdf(tenantId: string, userId: string, payrollId: string) {
+    const safeTenantId = assertTenantId(tenantId);
+    if (!(await this.ensureHrTables())) {
+      throw new DomainError('NOT_FOUND', 'Payslip not found');
+    }
+
+    const staff = await this.resolveMyStaff(safeTenantId, userId);
+    if (!staff) {
+      throw new DomainError('NOT_FOUND', 'Payslip not found');
+    }
+
+    const rows = await this.prisma.$queryRawUnsafe<any[]>(
+      `SELECT * FROM saas_payroll_runs WHERE id = $1 AND tenant_id = $2 AND staff_id = $3`,
+      payrollId,
+      safeTenantId,
+      staff.id,
+    );
+    const run = rows?.[0];
+    if (!run) {
+      throw new DomainError('NOT_FOUND', 'Payslip not found');
+    }
+
+    const [profile, slip] = await Promise.all([
+      this.getMyProfile(safeTenantId, userId),
+      Promise.resolve(this.formatMyPayslipRun(run)),
+    ]);
+
+    const docsService = this.documentsService ?? new DocumentsService(this.prisma as any, this.idGen);
+    return docsService.generatePayslipPdf(safeTenantId, {
+      payrollId: slip.id,
+      staffName: run.staff_name || staff.fullName || profile.name,
+      empId: run.employee_code || profile.empId || staff.employeeCode || staff.id,
+      designation: staff.designation || profile.designation || '',
+      department: run.department || staff.department || '',
+      panMasked: profile.panMasked,
+      bankMasked: profile.bankMasked,
+      uan: profile.uan,
+      month: slip.month,
+      monthLabel: slip.monthLabel,
+      status: slip.status,
+      payDate: slip.payDate,
+      workingDays: slip.workingDays,
+      presentDays: slip.presentDays,
+      leaveDays: slip.leaveDays,
+      lopDays: slip.lopDays,
+      grossPay: slip.grossPay,
+      totalDeductions: slip.totalDeductions,
+      netPay: slip.netPay,
+      earnings: slip.earnings,
+      deductions: slip.deductions,
+    });
   }
 
   private generateTemporaryPassword(length = 12): string {
@@ -2962,17 +3295,18 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
 
   async resetStaffPassword(
     tenantId: string,
-    actor: { userId?: string; roleKey?: string; isPlatformOwner?: boolean },
+    actor: { userId?: string; roleKey?: string; permissions?: string[]; isPlatformOwner?: boolean },
     staffId: string,
   ) {
     assertTenantId(tenantId);
-    const roleKey = String(actor?.roleKey || '').toUpperCase();
-    const isAdmin =
-      Boolean(actor?.isPlatformOwner) ||
-      ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN'].includes(roleKey);
+    const canResetPassword = this.hasActorPermission(
+      actor,
+      ['users.manage'],
+      ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN'],
+    );
 
-    if (!isAdmin) {
-      throw new DomainError('FORBIDDEN', 'Only School Admin can reset staff passwords');
+    if (!canResetPassword) {
+      throw new DomainError('FORBIDDEN', 'Missing required permission to reset staff passwords');
     }
 
     const staff = await this.prisma.saasStaff.findFirst({
@@ -3106,7 +3440,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     try {
       await this.prisma.auditLog.create({
         data: {
-          id: this.idGen.generate('AUD'),
+          id: `aud_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
           tenantId,
           userId: actor.userId || 'SYSTEM',
           action: 'STAFF_PASSWORD_RESET',

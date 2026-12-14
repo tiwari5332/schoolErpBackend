@@ -203,7 +203,7 @@ export class TwoFactorService implements OnModuleInit {
     try {
       await this.prisma.auditLog.create({
         data: {
-          id: this.idGen.generate('AUD'),
+          id: `aud_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`,
           tenantId,
           userId,
           userName,
@@ -213,8 +213,9 @@ export class TwoFactorService implements OnModuleInit {
           changes,
         },
       });
-    } catch {
+    } catch (err: any) {
       // do not block auth flow if audit log write is mocked/unavailable
+      this.logger.warn(`2FA audit log skipped (${action}): ${err?.message || err}`);
     }
   }
 
@@ -772,7 +773,7 @@ export class TwoFactorService implements OnModuleInit {
 
     const request = await this.prisma.twoFactorRecoveryRequest.create({
       data: {
-        id: this.idGen.generate('REC' as any),
+        id: crypto.randomUUID(),
         targetUserId: user.id,
         initiatedByUserId: user.id,
         tenantId: user.tenantId || null,
