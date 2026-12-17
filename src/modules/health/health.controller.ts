@@ -34,7 +34,7 @@ export class HealthController {
 
     try {
       const client = this.redis.getClient();
-      if (client) {
+      if (this.redis.isReady() && client) {
         await client.ping();
       } else {
         redisStatus = 'down';

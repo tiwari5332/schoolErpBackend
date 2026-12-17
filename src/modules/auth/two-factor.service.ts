@@ -29,6 +29,8 @@ const MAX_MEMORY_RATE_ENTRIES = 10_000;
 export class TwoFactorService implements OnModuleInit {
   private readonly logger = new Logger(TwoFactorService.name);
   private readonly memoryRateStore = new Map<string, { count: number; lockedUntil?: number; expiresAt: number }>();
+  private schemaEnsured = false;
+  private schemaPromise: Promise<void> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -38,77 +40,116 @@ export class TwoFactorService implements OnModuleInit {
   ) { }
 
   async onModuleInit() {
+    if (process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL)) {
+      void this.ensureTwoFactorSchema();
+      return;
+    }
     await this.ensureTwoFactorSchema();
   }
 
   async ensureTwoFactorSchema() {
-    if (!this.prisma?.$executeRawUnsafe) return;
-    try {
-      await this.prisma.$executeRawUnsafe(`
-        ALTER TABLE users
-          ADD COLUMN IF NOT EXISTS two_factor_enabled BOOLEAN NOT NULL DEFAULT false,
-          ADD COLUMN IF NOT EXISTS two_factor_secret_encrypted TEXT,
-          ADD COLUMN IF NOT EXISTS two_factor_pending_secret_encrypted TEXT,
-          ADD COLUMN IF NOT EXISTS last_totp_step INTEGER,
-          ADD COLUMN IF NOT EXISTS two_factor_enabled_at TIMESTAMP(3);
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS two_factor_recovery_codes (
-          id VARCHAR(64) PRIMARY KEY,
-          user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          code_hash VARCHAR(255) NOT NULL,
-          used_at TIMESTAMP(3),
-          created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE INDEX IF NOT EXISTS idx_two_factor_recovery_codes_user ON two_factor_recovery_codes(user_id);
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE INDEX IF NOT EXISTS idx_two_factor_recovery_codes_user_hash ON two_factor_recovery_codes(user_id, code_hash);
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS two_factor_challenges (
-          id VARCHAR(64) PRIMARY KEY,
-          user_id VARCHAR(64) NOT NULL,
-          tenant_id VARCHAR(64),
-          purpose VARCHAR(32) NOT NULL,
-          token_hash VARCHAR(255) NOT NULL UNIQUE,
-          remember_me BOOLEAN NOT NULL DEFAULT false,
-          attempts INTEGER NOT NULL DEFAULT 0,
-          locked_until TIMESTAMP(3),
-          expires_at TIMESTAMP(3) NOT NULL,
-          consumed_at TIMESTAMP(3),
-          created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE INDEX IF NOT EXISTS idx_two_factor_challenges_user ON two_factor_challenges(user_id);
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS two_factor_recovery_requests (
-          id VARCHAR(64) PRIMARY KEY,
-          target_user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-          initiated_by_user_id VARCHAR(64),
-          tenant_id VARCHAR(64),
-          action VARCHAR(64) NOT NULL,
-          reason TEXT NOT NULL,
-          status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
-          approved_by VARCHAR(64),
-          review_note TEXT,
-          created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-          completed_at TIMESTAMP(3)
-        );
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE INDEX IF NOT EXISTS idx_two_factor_recovery_requests_target ON two_factor_recovery_requests(target_user_id);
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE INDEX IF NOT EXISTS idx_two_factor_recovery_requests_tenant_status ON two_factor_recovery_requests(tenant_id, status);
-      `);
-    } catch (err: any) {
-      this.logger.warn(`2FA schema check skipped: ${err?.message || err}`);
+    if (this.schemaEnsured) return;
+    if (!this.prisma?.$executeRawUnsafe) {
+      this.schemaEnsured = true;
+      return;
     }
+    if (this.schemaPromise) return this.schemaPromise;
+    this.schemaPromise = (async () => {
+      try {
+        if (typeof this.prisma.$queryRawUnsafe === 'function') {
+          const check = await this.prisma.$queryRawUnsafe<Array<{ ready?: boolean }>>(
+            `SELECT (
+              to_regclass('public.two_factor_recovery_codes') IS NOT NULL AND
+              to_regclass('public.two_factor_challenges') IS NOT NULL AND
+              to_regclass('public.two_factor_recovery_requests') IS NOT NULL AND
+              EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'users'
+                  AND column_name = 'two_factor_enabled'
+              )
+            ) AS ready`,
+          ).catch(() => []);
+          if (Array.isArray(check) && check[0]?.ready === true) {
+            this.schemaEnsured = true;
+            return;
+          }
+        }
+
+        await this.prisma.$executeRawUnsafe(`
+          ALTER TABLE users
+            ADD COLUMN IF NOT EXISTS two_factor_enabled BOOLEAN NOT NULL DEFAULT false,
+            ADD COLUMN IF NOT EXISTS two_factor_secret_encrypted TEXT,
+            ADD COLUMN IF NOT EXISTS two_factor_pending_secret_encrypted TEXT,
+            ADD COLUMN IF NOT EXISTS last_totp_step INTEGER,
+            ADD COLUMN IF NOT EXISTS two_factor_enabled_at TIMESTAMP(3);
+        `);
+        await Promise.all([
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS two_factor_recovery_codes (
+              id VARCHAR(64) PRIMARY KEY,
+              user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              code_hash VARCHAR(255) NOT NULL,
+              used_at TIMESTAMP(3),
+              created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS two_factor_challenges (
+              id VARCHAR(64) PRIMARY KEY,
+              user_id VARCHAR(64) NOT NULL,
+              tenant_id VARCHAR(64),
+              purpose VARCHAR(32) NOT NULL,
+              token_hash VARCHAR(255) NOT NULL UNIQUE,
+              remember_me BOOLEAN NOT NULL DEFAULT false,
+              attempts INTEGER NOT NULL DEFAULT 0,
+              locked_until TIMESTAMP(3),
+              expires_at TIMESTAMP(3) NOT NULL,
+              consumed_at TIMESTAMP(3),
+              created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS two_factor_recovery_requests (
+              id VARCHAR(64) PRIMARY KEY,
+              target_user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              initiated_by_user_id VARCHAR(64),
+              tenant_id VARCHAR(64),
+              action VARCHAR(64) NOT NULL,
+              reason TEXT NOT NULL,
+              status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+              approved_by VARCHAR(64),
+              review_note TEXT,
+              created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+              completed_at TIMESTAMP(3)
+            );
+          `),
+        ]);
+        await Promise.all([
+          this.prisma.$executeRawUnsafe(`
+            CREATE INDEX IF NOT EXISTS idx_two_factor_recovery_codes_user ON two_factor_recovery_codes(user_id);
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE INDEX IF NOT EXISTS idx_two_factor_recovery_codes_user_hash ON two_factor_recovery_codes(user_id, code_hash);
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE INDEX IF NOT EXISTS idx_two_factor_challenges_user ON two_factor_challenges(user_id);
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE INDEX IF NOT EXISTS idx_two_factor_recovery_requests_target ON two_factor_recovery_requests(target_user_id);
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE INDEX IF NOT EXISTS idx_two_factor_recovery_requests_tenant_status ON two_factor_recovery_requests(tenant_id, status);
+          `),
+        ]);
+        this.schemaEnsured = true;
+      } catch (err: any) {
+        this.logger.warn(`2FA schema check skipped: ${err?.message || err}`);
+      } finally {
+        this.schemaPromise = null;
+      }
+    })();
+    return this.schemaPromise;
   }
 
   private async checkLockout(userId: string): Promise<void> {
@@ -388,8 +429,19 @@ export class TwoFactorService implements OnModuleInit {
   }
 
   async verifyEnrollment(userId: string, otp: string) {
-    await this.checkLockout(userId);
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
+    const result = await this.verifyEnrollmentInternal(userId, otp);
+    return {
+      enabled: result.enabled,
+      twoFactorEnabledAt: result.twoFactorEnabledAt,
+      recoveryCodes: result.recoveryCodes,
+    };
+  }
+
+  private async verifyEnrollmentInternal(userId: string, otp: string) {
+    const [, user] = await Promise.all([
+      this.checkLockout(userId),
+      this.prisma.user.findUnique({ where: { id: userId }, include: { role: true, tenant: true } }),
+    ]);
     if (!user) {
       throw new DomainError('UNAUTHENTICATED', 'User not found');
     }
@@ -406,28 +458,37 @@ export class TwoFactorService implements OnModuleInit {
       throw err;
     }
 
-    await this.clearFailures(userId);
     const activeEncrypted = encryptTotpSecret(plainPendingSecret);
     const now = new Date();
 
-    await this.prisma.user.update({
-      where: { id: userId },
-      data: {
+    const [, recoveryCodes] = await Promise.all([
+      this.clearFailures(userId),
+      this.replaceRecoveryCodes(userId),
+      this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          twoFactorEnabled: true,
+          twoFactorSecretEncrypted: activeEncrypted,
+          twoFactorPendingSecretEncrypted: null,
+          lastTotpStep: step,
+          twoFactorEnabledAt: now,
+        },
+      }),
+      this.writeAuditLog(user.tenantId, user.id, user.name, '2FA_ENABLED', user.id),
+    ]);
+
+    return {
+      enabled: true,
+      twoFactorEnabledAt: now.toISOString(),
+      recoveryCodes,
+      user: {
+        ...user,
         twoFactorEnabled: true,
         twoFactorSecretEncrypted: activeEncrypted,
         twoFactorPendingSecretEncrypted: null,
         lastTotpStep: step,
         twoFactorEnabledAt: now,
       },
-    });
-
-    const recoveryCodes = await this.replaceRecoveryCodes(userId);
-    await this.writeAuditLog(user.tenantId, user.id, user.name, '2FA_ENABLED', user.id);
-
-    return {
-      enabled: true,
-      twoFactorEnabledAt: now.toISOString(),
-      recoveryCodes,
     };
   }
 
@@ -543,10 +604,23 @@ export class TwoFactorService implements OnModuleInit {
 
   async verifyEnrollmentFromChallenge(challengeToken: string, otp: string) {
     const challenge = await this.getValidChallenge(challengeToken, 'ENROLL_REQUIRED');
-    const enrollResult = await this.verifyEnrollment(challenge.userId, otp);
-    await this.consumeChallengeAtomically(challenge.id);
+    const enrollResult = await this.verifyEnrollmentInternal(challenge.userId, otp);
+    const tenantForSub = challenge.tenantId || enrollResult.user?.tenantId;
+    const [, preloadedSub] = await Promise.all([
+      this.consumeChallengeAtomically(challenge.id),
+      tenantForSub
+        ? this.prisma.subscription.findFirst({
+            where: { tenantId: tenantForSub },
+            orderBy: { createdAt: 'desc' },
+          })
+        : Promise.resolve(null),
+    ]);
 
-    const loginPayload = await this.issueSessionForVerifiedUser(challenge.userId, challenge.rememberMe);
+    const loginPayload = await this.issueSessionForVerifiedUser(
+      enrollResult.user || challenge.userId,
+      challenge.rememberMe,
+      { preloadedSub },
+    );
     return {
       ...loginPayload,
       recoveryCodes: enrollResult.recoveryCodes,
@@ -555,9 +629,13 @@ export class TwoFactorService implements OnModuleInit {
 
   async verifyLoginOtp(challengeToken: string, otp: string) {
     const challenge = await this.getValidChallenge(challengeToken, 'LOGIN_OTP');
-    await this.checkLockout(challenge.userId);
-
-    const user = await this.prisma.user.findUnique({ where: { id: challenge.userId } });
+    const [, user] = await Promise.all([
+      this.checkLockout(challenge.userId),
+      this.prisma.user.findUnique({
+        where: { id: challenge.userId },
+        include: { role: true, tenant: true },
+      }),
+    ]);
     if (!user || !user.twoFactorEnabled || !user.twoFactorSecretEncrypted) {
       throw new DomainError('UNAUTHENTICATED', '2FA is not configured for this account');
     }
@@ -567,34 +645,48 @@ export class TwoFactorService implements OnModuleInit {
     try {
       step = this.verifyTotpCode(secret, otp, user.lastTotpStep);
     } catch (err) {
-      await this.recordFailure(user.id);
       const nextAttempts = challenge.attempts + 1;
-      await this.prisma.twoFactorChallenge.update({
-        where: { id: challenge.id },
-        data: {
-          attempts: nextAttempts,
-          lockedUntil: nextAttempts >= MAX_ATTEMPTS ? new Date(Date.now() + LOCKOUT_SECONDS * 1000) : null,
-        },
-      });
+      await Promise.all([
+        this.recordFailure(user.id),
+        this.prisma.twoFactorChallenge.update({
+          where: { id: challenge.id },
+          data: {
+            attempts: nextAttempts,
+            lockedUntil: nextAttempts >= MAX_ATTEMPTS ? new Date(Date.now() + LOCKOUT_SECONDS * 1000) : null,
+          },
+        }),
+      ]);
       throw err;
     }
 
-    await this.clearFailures(user.id);
-    await this.consumeChallengeAtomically(challenge.id);
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { lastTotpStep: step },
-    });
+    const tenantForSub = user.tenantId || challenge.tenantId;
+    const [, preloadedSub] = await Promise.all([
+      this.consumeChallengeAtomically(challenge.id),
+      tenantForSub
+        ? this.prisma.subscription.findFirst({
+            where: { tenantId: tenantForSub },
+            orderBy: { createdAt: 'desc' },
+          })
+        : Promise.resolve(null),
+    ]);
 
-    await this.writeAuditLog(user.tenantId, user.id, user.name, '2FA_LOGIN_VERIFIED', user.id);
-    return this.issueSessionForVerifiedUser(user.id, challenge.rememberMe);
+    return this.issueSessionForVerifiedUser(user, challenge.rememberMe, {
+      preloadedSub,
+      userUpdateData: { lastTotpStep: step },
+      clearLockoutUserId: user.id,
+      auditAction: '2FA_LOGIN_VERIFIED',
+    });
   }
 
   async verifyLoginRecoveryCode(challengeToken: string, recoveryCode: string) {
     const challenge = await this.getValidChallenge(challengeToken, 'LOGIN_OTP');
-    await this.checkLockout(challenge.userId);
-
-    const user = await this.prisma.user.findUnique({ where: { id: challenge.userId } });
+    const [, user] = await Promise.all([
+      this.checkLockout(challenge.userId),
+      this.prisma.user.findUnique({
+        where: { id: challenge.userId },
+        include: { role: true, tenant: true },
+      }),
+    ]);
     if (!user || !user.twoFactorEnabled) {
       throw new DomainError('UNAUTHENTICATED', '2FA is not configured for this account');
     }
@@ -610,29 +702,40 @@ export class TwoFactorService implements OnModuleInit {
     });
 
     if (consumed.count !== 1) {
-      await this.recordFailure(user.id);
       const nextAttempts = challenge.attempts + 1;
-      await this.prisma.twoFactorChallenge.update({
-        where: { id: challenge.id },
-        data: {
-          attempts: nextAttempts,
-          lockedUntil: nextAttempts >= MAX_ATTEMPTS ? new Date(Date.now() + LOCKOUT_SECONDS * 1000) : null,
-        },
-      });
+      await Promise.all([
+        this.recordFailure(user.id),
+        this.prisma.twoFactorChallenge.update({
+          where: { id: challenge.id },
+          data: {
+            attempts: nextAttempts,
+            lockedUntil: nextAttempts >= MAX_ATTEMPTS ? new Date(Date.now() + LOCKOUT_SECONDS * 1000) : null,
+          },
+        }),
+      ]);
       throw new DomainError('UNAUTHENTICATED', 'Invalid or already used recovery code');
     }
 
-    await this.clearFailures(user.id);
-    await this.consumeChallengeAtomically(challenge.id);
-    const remainingRecoveryCodes = await this.prisma.twoFactorRecoveryCode.count({
-      where: { userId: user.id, usedAt: null },
-    });
+    const tenantForSub = user.tenantId || challenge.tenantId;
+    const [, remainingRecoveryCodes, preloadedSub] = await Promise.all([
+      this.consumeChallengeAtomically(challenge.id),
+      this.prisma.twoFactorRecoveryCode.count({
+        where: { userId: user.id, usedAt: null },
+      }),
+      tenantForSub
+        ? this.prisma.subscription.findFirst({
+            where: { tenantId: tenantForSub },
+            orderBy: { createdAt: 'desc' },
+          })
+        : Promise.resolve(null),
+    ]);
 
-    await this.writeAuditLog(user.tenantId, user.id, user.name, '2FA_RECOVERY_CODE_USED', user.id, {
-      remainingRecoveryCodes,
+    const loginPayload = await this.issueSessionForVerifiedUser(user, challenge.rememberMe, {
+      preloadedSub,
+      clearLockoutUserId: user.id,
+      auditAction: '2FA_RECOVERY_CODE_USED',
+      auditChanges: { remainingRecoveryCodes },
     });
-
-    const loginPayload = await this.issueSessionForVerifiedUser(user.id, challenge.rememberMe);
     return {
       ...loginPayload,
       usedRecoveryCode: true,
@@ -640,42 +743,74 @@ export class TwoFactorService implements OnModuleInit {
     };
   }
 
-  private async issueSessionForVerifiedUser(userId: string, rememberMe: boolean) {
-    const user = await this.prisma.user.findUnique({
-      where: { id: userId },
-      include: { role: true, tenant: true },
-    });
+  private async issueSessionForVerifiedUser(
+    userOrId: string | any,
+    rememberMe: boolean,
+    opts?: {
+      preloadedSub?: any;
+      userUpdateData?: Record<string, any>;
+      clearLockoutUserId?: string;
+      auditAction?: string;
+      auditChanges?: Record<string, any>;
+    },
+  ) {
+    const user =
+      typeof userOrId === 'string'
+        ? await this.prisma.user.findUnique({
+            where: { id: userOrId },
+            include: { role: true, tenant: true },
+          })
+        : userOrId;
     if (!user) {
       throw new DomainError('UNAUTHENTICATED', 'User not found');
     }
 
-    await this.prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
-
+    const now = new Date();
     const permissions = Array.isArray(user.role?.permissions) ? (user.role.permissions as string[]) : [];
-    const tokens = await this.tokenService.createTokenPair(
-      {
-        id: user.id,
-        tenantId: user.tenantId,
-        schoolId: user.tenantId,
-        roleId: user.roleId,
-        roleKey: (user.role as any)?.key || user.roleKey,
-        roleName: user.roleName || (user.role as any)?.name || 'User',
-        linkedStaffId: (user as any).linkedStaffId || null,
-        permissions,
-        twoFactorVerified: true,
-      },
-      rememberMe,
-    );
+
+    const [, tokens, fetchedSub] = await Promise.all([
+      this.prisma.user.update({
+        where: { id: user.id },
+        data: { lastLoginAt: now, ...(opts?.userUpdateData || {}) },
+      }),
+      this.tokenService.createTokenPair(
+        {
+          id: user.id,
+          tenantId: user.tenantId,
+          schoolId: user.tenantId,
+          roleId: user.roleId,
+          roleKey: (user.role as any)?.key || user.roleKey,
+          roleName: user.roleName || (user.role as any)?.name || 'User',
+          linkedStaffId: (user as any).linkedStaffId || null,
+          permissions,
+          twoFactorVerified: true,
+        },
+        rememberMe,
+      ),
+      opts && 'preloadedSub' in opts
+        ? Promise.resolve(opts.preloadedSub)
+        : user.tenantId
+          ? this.prisma.subscription.findFirst({
+              where: { tenantId: user.tenantId },
+              orderBy: { createdAt: 'desc' },
+            })
+          : Promise.resolve(null),
+      opts?.clearLockoutUserId ? this.clearFailures(opts.clearLockoutUserId) : Promise.resolve(),
+      opts?.auditAction
+        ? this.writeAuditLog(
+            user.tenantId,
+            user.id,
+            user.name,
+            opts.auditAction,
+            user.id,
+            opts.auditChanges || {},
+          )
+        : Promise.resolve(),
+    ]);
 
     let subscription: any = null;
     if (user.tenantId) {
-      const sub = await this.prisma.subscription.findFirst({
-        where: { tenantId: user.tenantId },
-        orderBy: { createdAt: 'desc' },
-      });
+      const sub = fetchedSub;
       subscription = sub
         ? {
           status: sub.status,
@@ -706,7 +841,7 @@ export class TwoFactorService implements OnModuleInit {
         linkedStudentIds: Array.isArray(user.linkedStudentIds) ? user.linkedStudentIds : [],
         twoFactorEnabled: Boolean(user.twoFactorEnabled),
         twoFactorPolicy: 'OPTIONAL',
-        lastLoginAt: new Date().toISOString(),
+        lastLoginAt: now.toISOString(),
         createdAt: user.createdAt.toISOString(),
       },
       tenant: user.tenant

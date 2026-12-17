@@ -20,6 +20,11 @@ const ScheduleRemedialSchema = z.object({
   note: z.string().trim().max(1000).optional(),
 });
 
+const SyncStudyPlanSchema = z.object({
+  taskId: z.string().trim().min(1, 'taskId cannot be empty').max(120).optional(),
+  completed: z.boolean().optional(),
+});
+
 @Controller()
 export class AiController {
   constructor(private readonly aiService: AiService) {}
@@ -67,8 +72,17 @@ export class AiController {
   async syncStudyPlan(
     @CurrentUser() user: CurrentUserPayload,
     @Param('studentId') studentId: string,
+    @Body() body: unknown,
   ) {
+    const parsed = SyncStudyPlanSchema.safeParse(body ?? {});
+    if (!parsed.success) {
+      const details = parsed.error.errors.map((e: any) => ({
+        field: e.path.join('.'),
+        message: e.message,
+      }));
+      throw new DomainError('VALIDATION_ERROR', 'Validation failed', details);
+    }
     await this.aiService.assertStudentAccess(user.tenantId, user, studentId);
-    return this.aiService.syncStudyPlan(user.tenantId, studentId);
+    return this.aiService.syncStudyPlan(user.tenantId, studentId, parsed.data);
   }
 }

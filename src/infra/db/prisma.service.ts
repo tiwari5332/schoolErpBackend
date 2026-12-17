@@ -1,10 +1,25 @@
 import { Injectable, OnModuleInit, OnModuleDestroy, Logger } from '@nestjs/common';
 import { PrismaClient } from '@prisma/client';
-import { env } from '../../config/env.config';
+import { env, sanitizeDatabaseHost } from '../../config/env.config';
 
-const TRANSIENT_CODES = new Set(['P1001', 'P1017', 'P2024']);
+export const TRANSIENT_CODES = new Set(['P1001', 'P1002', 'P1017', 'P2024']);
 
-function isTransientConnectionError(err: unknown): boolean {
+const RETRY_DELAYS_MS = [300, 900, 2000];
+
+const READ_IDEMPOTENT_ACTIONS = new Set([
+  'findUnique',
+  'findUniqueOrThrow',
+  'findFirst',
+  'findFirstOrThrow',
+  'findMany',
+  'count',
+  'aggregate',
+  'groupBy',
+  'queryRaw',
+  'queryRawUnsafe',
+]);
+
+export function isTransientConnectionError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = (err as { code?: string }).code;
   if (code && TRANSIENT_CODES.has(code)) return true;
@@ -18,10 +33,30 @@ function isTransientConnectionError(err: unknown): boolean {
   );
 }
 
+function isPreConnectFailure(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: string }).code;
+  if (code === 'P1001' || code === 'P1002' || code === 'P2024') return true;
+  const msg = String((err as { message?: string }).message || '');
+  return (
+    msg.includes("Can't reach database server") ||
+    msg.includes('Timed out fetching a new connection')
+  );
+}
+
+function isRetryableParamsError(params: { action?: string }, err: unknown): boolean {
+  if (!isTransientConnectionError(err)) return false;
+  const action = String(params?.action || '');
+  if (READ_IDEMPOTENT_ACTIONS.has(action)) return true;
+  // Pre-connect failures occur before SQL execution starts, so even writes can safely retry once reconnected
+  return isPreConnectFailure(err);
+}
+
 @Injectable()
 export class PrismaService extends PrismaClient implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(PrismaService.name);
   private keepAliveTimer: NodeJS.Timeout | null = null;
+  private reconnectPromise: Promise<void> | null = null;
 
   constructor() {
     super({
@@ -33,7 +68,6 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
       log:
         env.NODE_ENV === 'development'
           ? [
-              { emit: 'event', level: 'query' },
               { emit: 'stdout', level: 'error' },
               { emit: 'stdout', level: 'warn' },
             ]
@@ -41,30 +75,57 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
     });
 
     this.$use(async (params, next) => {
-      try {
-        return await next(params);
-      } catch (err) {
-        if (!isTransientConnectionError(err)) throw err;
+      let attempt = 0;
+      while (true) {
         try {
-          await this.$connect();
-        } catch {
-          // Best-effort reconnect before single retry
+          return await next(params);
+        } catch (err) {
+          if (attempt >= RETRY_DELAYS_MS.length || !isRetryableParamsError(params, err)) {
+            throw err;
+          }
+          const delayMs = RETRY_DELAYS_MS[attempt];
+          attempt += 1;
+          await this.ensureSingleFlightReconnect();
+          await new Promise((r) => setTimeout(r, delayMs));
         }
-        await new Promise((r) => setTimeout(r, 150));
-        return next(params);
       }
     });
   }
 
+  private async ensureSingleFlightReconnect(): Promise<void> {
+    if (!this.reconnectPromise) {
+      this.reconnectPromise = (async () => {
+        try {
+          await this.$connect();
+        } catch {
+          // Best-effort reconnect; next retry will backoff cleanly
+        }
+      })().finally(() => {
+        this.reconnectPromise = null;
+      });
+    }
+    return this.reconnectPromise;
+  }
+
   async onModuleInit() {
-    try {
-      await this.$connect();
-      this.logger.log('✅ PostgreSQL connected via Prisma Client.');
-    } catch (err: any) {
-      this.logger.error(`❌ Prisma connection failed: ${err.message}`);
+    const dbHost = sanitizeDatabaseHost(env.DATABASE_URL);
+    const maxAttempts = 2;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        await this.$connect();
+        this.logger.log(`✅ PostgreSQL connected via Prisma Client (${dbHost}).`);
+        break;
+      } catch (err: any) {
+        if (attempt < maxAttempts) {
+          this.logger.warn(`⚠️ Prisma connect attempt ${attempt} failed (${dbHost}), retrying shortly...`);
+          await new Promise((r) => setTimeout(r, 300));
+        } else {
+          this.logger.error(`❌ Prisma connection failed (${dbHost}): ${err?.message || err}`);
+        }
+      }
     }
 
-    if (process.env.NODE_ENV !== 'test' && !process.env.VITEST) {
+    if (process.env.NODE_ENV !== 'test' && !process.env.VITEST && !process.env.VERCEL) {
       this.keepAliveTimer = setInterval(() => {
         this.$queryRawUnsafe('SELECT 1').catch(() => {});
       }, 240_000);

@@ -869,6 +869,7 @@ model Subscription {
   plan               SaasPlan             @relation(fields: [planId], references: [id])
 
   @@index([tenantId])
+  @@index([tenantId, createdAt])
   @@map("subscriptions")
 }
 
@@ -965,6 +966,9 @@ model User {
 
   @@unique([tenantId, email])
   @@index([tenantId])
+  @@index([email])
+  @@index([phone])
+  @@index([linkedStaffId])
   @@map("users")
 }
 
@@ -997,6 +1001,7 @@ model TwoFactorChallenge {
 
   @@index([userId])
   @@index([tenantId])
+  @@index([expiresAt])
   @@map("two_factor_challenges")
 }
 
@@ -1107,6 +1112,7 @@ model SaasAcademicSession {
 
   @@unique([tenantId, name])
   @@index([tenantId])
+  @@index([tenantId, isActive])
   @@map("saas_academic_sessions")
 }
 
@@ -1266,6 +1272,9 @@ model SaasStaff {
   @@index([tenantId])
   @@index([tenantId, status])
   @@index([tenantId, userId])
+  @@index([employeeCode])
+  @@index([tenantId, email])
+  @@index([tenantId, phone])
   @@map("saas_staff")
 }
 

@@ -96,13 +96,16 @@ export class AuthService {
 
     if (!isParentOrStudentPortal) {
       if (rawTenantId) {
-        tenant = await this.repo.findTenantById(rawTenantId);
-        if (!tenant) {
-          // Fallback in case a slug was passed in tenantId field
-          tenant = await this.repo.findTenantBySlug(rawTenantId);
-        }
-        if (!tenant && rawTenantSlug) {
-          tenant = await this.repo.findTenantBySlug(rawTenantSlug);
+        tenant =
+          typeof (this.repo as any).findTenantByIdOrSlug === 'function'
+            ? await (this.repo as any).findTenantByIdOrSlug(rawTenantId)
+            : (await this.repo.findTenantById(rawTenantId)) ||
+              (await this.repo.findTenantBySlug(rawTenantId));
+        if (!tenant && rawTenantSlug && rawTenantSlug !== rawTenantId) {
+          tenant =
+            typeof (this.repo as any).findTenantByIdOrSlug === 'function'
+              ? await (this.repo as any).findTenantByIdOrSlug(rawTenantSlug)
+              : await this.repo.findTenantBySlug(rawTenantSlug);
         }
         if (!tenant && !dto.tenantFromHeader) {
           throw new DomainError('UNAUTHENTICATED', `Tenant not found with provided ID '${rawTenantId}'`);
@@ -111,10 +114,11 @@ export class AuthService {
           tenantId = tenant.id;
         }
       } else if (rawTenantSlug) {
-        tenant = await this.repo.findTenantBySlug(rawTenantSlug);
-        if (!tenant) {
-          tenant = await this.repo.findTenantById(rawTenantSlug);
-        }
+        tenant =
+          typeof (this.repo as any).findTenantByIdOrSlug === 'function'
+            ? await (this.repo as any).findTenantByIdOrSlug(rawTenantSlug)
+            : (await this.repo.findTenantBySlug(rawTenantSlug)) ||
+              (await this.repo.findTenantById(rawTenantSlug));
         if (!tenant && !dto.tenantFromHeader) {
           throw new DomainError('UNAUTHENTICATED', 'Tenant not found with provided slug');
         }
@@ -130,12 +134,18 @@ export class AuthService {
       : [];
 
     if (candidates.length > 0) {
-      const verifiedMatches: any[] = [];
-      for (const candidate of candidates) {
-        const ok = await argon2.verify(candidate.passwordHash, dto.password).catch(() => false);
-        if (ok) {
-          verifiedMatches.push(candidate);
-        }
+      let verifiedMatches: any[] = [];
+      if (candidates.length === 1) {
+        const ok = await argon2.verify(candidates[0].passwordHash, dto.password).catch(() => false);
+        if (ok) verifiedMatches.push(candidates[0]);
+      } else {
+        const checks = await Promise.all(
+          candidates.map(async (candidate: any) => ({
+            candidate,
+            ok: await argon2.verify(candidate.passwordHash, dto.password).catch(() => false),
+          })),
+        );
+        verifiedMatches = checks.filter((c) => c.ok).map((c) => c.candidate);
       }
       if (verifiedMatches.length === 0) {
         throw new DomainError('UNAUTHENTICATED', 'Invalid credentials');
@@ -172,20 +182,34 @@ export class AuthService {
       throw new DomainError('UNAUTHENTICATED', 'Account is deactivated');
     }
 
-    if (typeof (this.repo as any).findStaffLinkForUser === 'function' && user.tenantId) {
-      const linkedStaff = await (this.repo as any).findStaffLinkForUser(user.tenantId, user.id, user.linkedStaffId);
-      if (linkedStaff) {
-        if (linkedStaff.status === 'RESIGNED' || linkedStaff.status === 'TERMINATED') {
-          throw new DomainError('UNAUTHENTICATED', 'Staff employment is no longer active');
-        }
-        if (!user.linkedStaffId) {
-          user.linkedStaffId = linkedStaff.id;
-        }
-      }
+    if (!tenant && user.tenant) {
+      tenant = user.tenant;
     }
 
-    if (!tenant && user.tenantId) {
-      tenant = await this.repo.findTenantById(user.tenantId);
+    const roleUpper = String(user.role?.key || user.roleKey || '').toUpperCase();
+    const shouldCheckStaffLink =
+      typeof (this.repo as any).findStaffLinkForUser === 'function' &&
+      Boolean(user.tenantId) &&
+      (Boolean(user.linkedStaffId) ||
+        (roleUpper !== 'PARENT' && roleUpper !== 'STUDENT' && roleUpper !== 'PLATFORM_OWNER'));
+
+    const [linkedStaff, loadedTenant] = await Promise.all([
+      shouldCheckStaffLink
+        ? (this.repo as any).findStaffLinkForUser(user.tenantId, user.id, user.linkedStaffId)
+        : Promise.resolve(null),
+      !tenant && user.tenantId ? this.repo.findTenantById(user.tenantId) : Promise.resolve(null),
+    ]);
+
+    if (linkedStaff) {
+      if (linkedStaff.status === 'RESIGNED' || linkedStaff.status === 'TERMINATED') {
+        throw new DomainError('UNAUTHENTICATED', 'Staff employment is no longer active');
+      }
+      if (!user.linkedStaffId) {
+        user.linkedStaffId = linkedStaff.id;
+      }
+    }
+    if (!tenant && loadedTenant) {
+      tenant = loadedTenant;
     }
 
     if (tenant && tenant.status === 'SUSPENDED') {
@@ -217,6 +241,7 @@ export class AuthService {
     const TEMP_PASSWORD_WINDOW_MS = 48 * 60 * 60 * 1000;
     let passwordChangeDeadline: string | null = null;
     let tempPasswordHoursRemaining: number | null = null;
+    let shouldUpdateFirstLogin = false;
 
     if (user.mustChangePassword) {
       if (user.lastLoginAt) {
@@ -234,36 +259,39 @@ export class AuthService {
       } else {
         // First login with dummy password: record timestamp to start the 48-hour change window
         const now = new Date();
-        await this.repo.updateLastLogin(user.id);
         user.lastLoginAt = now;
+        shouldUpdateFirstLogin = true;
         passwordChangeDeadline = new Date(now.getTime() + TEMP_PASSWORD_WINDOW_MS).toISOString();
         tempPasswordHoursRemaining = 48;
       }
     } else {
-      await this.repo.updateLastLogin(user.id);
+      shouldUpdateFirstLogin = true;
     }
 
     const permissions = Array.isArray(user.role?.permissions) ? (user.role.permissions as string[]) : [];
     const resolvedRoleKey = user.role?.key || user.roleKey;
     const resolvedRoleName = user.roleName || user.role?.name || 'User';
 
-    const tokens = await this.tokenService.createTokenPair(
-      {
-        id: user.id,
-        tenantId: user.tenantId,
-        schoolId: user.tenantId,
-        roleId: user.roleId,
-        roleKey: resolvedRoleKey,
-        roleName: resolvedRoleName,
-        linkedStaffId: user.linkedStaffId || null,
-        permissions,
-      },
-      dto.rememberMe,
-    );
+    const [, tokens, sub] = await Promise.all([
+      shouldUpdateFirstLogin ? this.repo.updateLastLogin(user.id) : Promise.resolve(),
+      this.tokenService.createTokenPair(
+        {
+          id: user.id,
+          tenantId: user.tenantId,
+          schoolId: user.tenantId,
+          roleId: user.roleId,
+          roleKey: resolvedRoleKey,
+          roleName: resolvedRoleName,
+          linkedStaffId: user.linkedStaffId || null,
+          permissions,
+        },
+        dto.rememberMe,
+      ),
+      user.tenantId ? this.repo.getLatestSubscription(user.tenantId) : Promise.resolve(null),
+    ]);
 
     let subscription: any = null;
     if (user.tenantId) {
-      const sub = await this.repo.getLatestSubscription(user.tenantId);
       if (sub) {
         subscription = {
           status: sub.status,
@@ -307,49 +335,55 @@ export class AuthService {
     if (tenantId && user.tenantId && user.tenantId !== tenantId) {
       throw new DomainError('UNAUTHENTICATED', 'User does not belong to the current tenant');
     }
-    if (typeof (this.repo as any).findStaffLinkForUser === 'function' && user.tenantId) {
-      const linkedStaff = await (this.repo as any).findStaffLinkForUser(user.tenantId, user.id, user.linkedStaffId);
-      if (linkedStaff) {
-        if (linkedStaff.status === 'RESIGNED' || linkedStaff.status === 'TERMINATED') {
-          throw new DomainError('UNAUTHENTICATED', 'Staff employment is no longer active');
-        }
-        if (!user.linkedStaffId) {
-          user.linkedStaffId = linkedStaff.id;
-        }
+    const roleUpper = String(user.role?.key || user.roleKey || '').toUpperCase();
+    const shouldCheckStaff =
+      typeof (this.repo as any).findStaffLinkForUser === 'function' &&
+      Boolean(user.tenantId) &&
+      (Boolean(user.linkedStaffId) ||
+        (roleUpper !== 'PARENT' && roleUpper !== 'STUDENT' && roleUpper !== 'PLATFORM_OWNER'));
+
+    const [linkedStaff, loadedTenant, loadedSession] = await Promise.all([
+      shouldCheckStaff
+        ? (this.repo as any).findStaffLinkForUser(user.tenantId, user.id, user.linkedStaffId)
+        : Promise.resolve(null),
+      !user.tenant && tenantId ? this.repo.findTenantById(tenantId) : Promise.resolve(null),
+      user.tenantId
+        ? this.repo.getActiveSession(user.tenantId).catch((err: any) => {
+            this.logger.warn(`Failed to resolve active session for tenant ${user.tenantId}: ${err.message}`);
+            return null;
+          })
+        : Promise.resolve(null),
+    ]);
+
+    if (linkedStaff) {
+      if (linkedStaff.status === 'RESIGNED' || linkedStaff.status === 'TERMINATED') {
+        throw new DomainError('UNAUTHENTICATED', 'Staff employment is no longer active');
+      }
+      if (!user.linkedStaffId) {
+        user.linkedStaffId = linkedStaff.id;
       }
     }
 
-    let tenant = user.tenant;
-    if (!tenant && tenantId) {
-      tenant = await this.repo.findTenantById(tenantId);
-    }
-
+    const tenant = user.tenant || loadedTenant;
     const permissions = Array.isArray(user.role?.permissions) ? (user.role.permissions as string[]) : [];
 
     let activeSession: any = null;
-    if (user.tenantId) {
-      try {
-        const session = await this.repo.getActiveSession(user.tenantId);
-        if (session) {
-          const formatStrOrDate = (val: any) => {
-            if (!val) return '';
-            if (typeof val === 'string') return val.slice(0, 10);
-            if (val instanceof Date) return val.toISOString().slice(0, 10);
-            return String(val);
-          };
+    if (loadedSession) {
+      const formatStrOrDate = (val: any) => {
+        if (!val) return '';
+        if (typeof val === 'string') return val.slice(0, 10);
+        if (val instanceof Date) return val.toISOString().slice(0, 10);
+        return String(val);
+      };
 
-          activeSession = {
-            id: session.id,
-            name: session.name,
-            startDate: formatStrOrDate(session.startDate),
-            endDate: formatStrOrDate(session.endDate),
-            status: session.status || (session.isActive ? 'current' : 'upcoming'),
-            isCurrent: session.isActive ?? session.isCurrent ?? true,
-          };
-        }
-      } catch (err: any) {
-        this.logger.warn(`Failed to resolve active session for tenant ${user.tenantId}: ${err.message}`);
-      }
+      activeSession = {
+        id: loadedSession.id,
+        name: loadedSession.name,
+        startDate: formatStrOrDate(loadedSession.startDate),
+        endDate: formatStrOrDate(loadedSession.endDate),
+        status: loadedSession.status || (loadedSession.isActive ? 'current' : 'upcoming'),
+        isCurrent: loadedSession.isActive ?? loadedSession.isCurrent ?? true,
+      };
     }
 
     return {

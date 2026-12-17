@@ -42,6 +42,7 @@ export const DEFAULT_GRADE_SCALES = [
 @Injectable()
 export class AcademicService {
   private schemaEnsured = false;
+  private schemaPromise: Promise<void> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -50,73 +51,100 @@ export class AcademicService {
 
   private async ensureExtendedSchema() {
     if (this.schemaEnsured) return;
-    try {
-      await this.prisma.$executeRawUnsafe(`
-        ALTER TABLE saas_departments
-          ADD COLUMN IF NOT EXISTS code VARCHAR(50),
-          ADD COLUMN IF NOT EXISTS category VARCHAR(50) DEFAULT 'ACADEMIC',
-          ADD COLUMN IF NOT EXISTS description TEXT DEFAULT '',
-          ADD COLUMN IF NOT EXISTS hod_approval_required BOOLEAN DEFAULT false,
-          ADD COLUMN IF NOT EXISTS teacher_ids JSONB DEFAULT '[]'::jsonb;
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        ALTER TABLE school_classes
-          ADD COLUMN IF NOT EXISTS department_id VARCHAR(64),
-          ADD COLUMN IF NOT EXISTS stream VARCHAR(50) DEFAULT 'General';
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        ALTER TABLE school_subjects
-          ADD COLUMN IF NOT EXISTS department_id VARCHAR(64),
-          ADD COLUMN IF NOT EXISTS max_marks INT DEFAULT 100,
-          ADD COLUMN IF NOT EXISTS passing_marks INT DEFAULT 35,
-          ADD COLUMN IF NOT EXISTS periods_per_week INT DEFAULT 5,
-          ADD COLUMN IF NOT EXISTS description TEXT DEFAULT '';
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        ALTER TABLE grade_scales
-          ADD COLUMN IF NOT EXISTS description TEXT DEFAULT '',
-          ADD COLUMN IF NOT EXISTS type VARCHAR(50) DEFAULT 'GRADE_POINT',
-          ADD COLUMN IF NOT EXISTS is_default BOOLEAN DEFAULT false,
-          ADD COLUMN IF NOT EXISTS applicable_class_ids JSONB DEFAULT '[]'::jsonb;
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_section_subject_mappings (
-          id VARCHAR(64) PRIMARY KEY,
-          tenant_id VARCHAR(64) NOT NULL,
-          section_id VARCHAR(64) NOT NULL,
-          subject_id VARCHAR(64) NOT NULL,
-          teacher_id VARCHAR(64),
-          updated_at TIMESTAMP DEFAULT NOW(),
-          UNIQUE(tenant_id, section_id, subject_id)
-        );
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_classrooms (
-          id VARCHAR(64) PRIMARY KEY,
-          tenant_id VARCHAR(64) NOT NULL,
-          name VARCHAR(100) NOT NULL,
-          code VARCHAR(50) NOT NULL,
-          type VARCHAR(50) DEFAULT 'CLASSROOM',
-          capacity INT DEFAULT 40,
-          floor VARCHAR(50) DEFAULT 'Ground Floor',
-          created_at TIMESTAMP DEFAULT NOW()
-        );
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_houses (
-          id VARCHAR(64) PRIMARY KEY,
-          tenant_id VARCHAR(64) NOT NULL,
-          name VARCHAR(100) NOT NULL,
-          color VARCHAR(20) DEFAULT '#6366F1',
-          motto VARCHAR(255) DEFAULT '',
-          created_at TIMESTAMP DEFAULT NOW()
-        );
-      `);
-      this.schemaEnsured = true;
-    } catch {
-      // Safe no-op in mocked unit tests or if columns already exist
-      this.schemaEnsured = true;
-    }
+    if (this.schemaPromise) return this.schemaPromise;
+    this.schemaPromise = (async () => {
+      try {
+        if (typeof this.prisma.$queryRawUnsafe === 'function') {
+          const check = await this.prisma.$queryRawUnsafe<Array<{ ready?: boolean }>>(
+            `SELECT (
+              to_regclass('public.saas_section_subject_mappings') IS NOT NULL AND
+              to_regclass('public.saas_classrooms') IS NOT NULL AND
+              to_regclass('public.saas_houses') IS NOT NULL AND
+              EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'school_subjects'
+                  AND column_name = 'periods_per_week'
+              )
+            ) AS ready`,
+          ).catch(() => []);
+          if (Array.isArray(check) && check[0]?.ready === true) {
+            this.schemaEnsured = true;
+            return;
+          }
+        }
+        await Promise.all([
+          this.prisma.$executeRawUnsafe(`
+            ALTER TABLE saas_departments
+              ADD COLUMN IF NOT EXISTS code VARCHAR(50),
+              ADD COLUMN IF NOT EXISTS category VARCHAR(50) DEFAULT 'ACADEMIC',
+              ADD COLUMN IF NOT EXISTS description TEXT DEFAULT '',
+              ADD COLUMN IF NOT EXISTS hod_approval_required BOOLEAN DEFAULT false,
+              ADD COLUMN IF NOT EXISTS teacher_ids JSONB DEFAULT '[]'::jsonb;
+          `),
+          this.prisma.$executeRawUnsafe(`
+            ALTER TABLE school_classes
+              ADD COLUMN IF NOT EXISTS department_id VARCHAR(64),
+              ADD COLUMN IF NOT EXISTS stream VARCHAR(50) DEFAULT 'General';
+          `),
+          this.prisma.$executeRawUnsafe(`
+            ALTER TABLE school_subjects
+              ADD COLUMN IF NOT EXISTS department_id VARCHAR(64),
+              ADD COLUMN IF NOT EXISTS max_marks INT DEFAULT 100,
+              ADD COLUMN IF NOT EXISTS passing_marks INT DEFAULT 35,
+              ADD COLUMN IF NOT EXISTS periods_per_week INT DEFAULT 5,
+              ADD COLUMN IF NOT EXISTS description TEXT DEFAULT '';
+          `),
+          this.prisma.$executeRawUnsafe(`
+            ALTER TABLE grade_scales
+              ADD COLUMN IF NOT EXISTS description TEXT DEFAULT '',
+              ADD COLUMN IF NOT EXISTS type VARCHAR(50) DEFAULT 'GRADE_POINT',
+              ADD COLUMN IF NOT EXISTS is_default BOOLEAN DEFAULT false,
+              ADD COLUMN IF NOT EXISTS applicable_class_ids JSONB DEFAULT '[]'::jsonb;
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_section_subject_mappings (
+              id VARCHAR(64) PRIMARY KEY,
+              tenant_id VARCHAR(64) NOT NULL,
+              section_id VARCHAR(64) NOT NULL,
+              subject_id VARCHAR(64) NOT NULL,
+              teacher_id VARCHAR(64),
+              updated_at TIMESTAMP DEFAULT NOW(),
+              UNIQUE(tenant_id, section_id, subject_id)
+            );
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_classrooms (
+              id VARCHAR(64) PRIMARY KEY,
+              tenant_id VARCHAR(64) NOT NULL,
+              name VARCHAR(100) NOT NULL,
+              code VARCHAR(50) NOT NULL,
+              type VARCHAR(50) DEFAULT 'CLASSROOM',
+              capacity INT DEFAULT 40,
+              floor VARCHAR(50) DEFAULT 'Ground Floor',
+              created_at TIMESTAMP DEFAULT NOW()
+            );
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_houses (
+              id VARCHAR(64) PRIMARY KEY,
+              tenant_id VARCHAR(64) NOT NULL,
+              name VARCHAR(100) NOT NULL,
+              color VARCHAR(20) DEFAULT '#6366F1',
+              motto VARCHAR(255) DEFAULT '',
+              created_at TIMESTAMP DEFAULT NOW()
+            );
+          `),
+        ]);
+        this.schemaEnsured = true;
+      } catch {
+        // Safe no-op in mocked unit tests or if columns already exist
+        this.schemaEnsured = true;
+      } finally {
+        this.schemaPromise = null;
+      }
+    })();
+    return this.schemaPromise;
   }
 
   // ----------------------------------------------------

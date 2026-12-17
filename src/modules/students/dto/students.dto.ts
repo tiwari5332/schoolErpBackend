@@ -166,6 +166,8 @@ export const StudentUpdateSchema = z.object({
   }).optional(),
   guardians: z.array(GuardianInputSchema).optional(),
   extendedProfile: StudentExtendedProfileSchema,
+  createStudentLogin: z.boolean().optional(),
+  createGuardianLogin: z.boolean().optional(),
 });
 
 export type StudentUpdateDto = z.infer<typeof StudentUpdateSchema>;

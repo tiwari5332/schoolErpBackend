@@ -403,6 +403,44 @@ describe('Phase B6: Fees & Finance Module Suite', () => {
       expect(confirm.receiptNo).toBeDefined();
       expect(mockStudents[0].feeDue).toBe(0);
     });
+
+    it('settles only selected lineIds via online confirm and formats receipt line titles', async () => {
+      const tuition = await feesService.assignStudentFee(tenantId, 'stu_01', {
+        categoryId: 'fcat_tuition',
+        amount: 3000,
+        period: '2026-11',
+        dueDate: '2026-11-10',
+      });
+      const lab = await feesService.assignStudentFee(tenantId, 'stu_01', {
+        categoryId: 'fcat_lab',
+        amount: 600,
+        period: '2026-12',
+        dueDate: '2026-12-10',
+      });
+
+      const init = await feesService.initiateOnlinePayment(tenantId, {
+        studentId: 'stu_01',
+        lineIds: [lab.id],
+        amount: 600,
+      });
+
+      const confirm = await feesService.confirmOnlinePayment(tenantId, 'usr_parent', {
+        orderId: init.orderId,
+        paymentId: 'pay_lab_only',
+        studentId: 'stu_01',
+        amount: 600,
+        lineIds: [lab.id],
+      });
+
+      expect(confirm.success).toBe(true);
+      expect(mockLines.find((l) => l.id === tuition.id)?.status).toBe('PENDING');
+      expect(mockLines.find((l) => l.id === lab.id)?.status).toBe('PAID');
+      expect(mockStudents[0].feeDue).toBe(3000);
+
+      const receipt = await feesService.getReceipt(tenantId, confirm.receiptId!);
+      expect(receipt.lines[0].categoryName).toBe('Laboratory Fee');
+      expect(receipt.lines[0].title).toBe('Laboratory Fee (2026-12)');
+    });
   });
 });
 

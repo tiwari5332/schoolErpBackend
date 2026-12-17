@@ -181,6 +181,7 @@ const DEFAULT_STAFF_SETTINGS = {
 export class StaffService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(StaffService.name);
   private tablesEnsured = false;
+  private tablesPromise: Promise<boolean> | null = null;
   private payrollCronTask: ScheduledTask | null = null;
   private startupTimer: NodeJS.Timeout | null = null;
   private readonly pinRateStore = new Map<string, { count: number; lockedUntil?: number; expiresAt: number }>();
@@ -227,92 +228,124 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       return false;
     }
     if (this.tablesEnsured) return true;
-    try {
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_staff_extended_profiles (
-          staff_id TEXT NOT NULL,
-          tenant_id TEXT NOT NULL,
-          data JSONB NOT NULL DEFAULT '{}'::jsonb,
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-          PRIMARY KEY (staff_id, tenant_id)
-        )
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_payroll_runs (
-          id TEXT PRIMARY KEY,
-          tenant_id TEXT NOT NULL,
-          staff_id TEXT NOT NULL,
-          staff_name TEXT NOT NULL,
-          employee_code TEXT,
-          department TEXT,
-          month TEXT NOT NULL,
-          working_days INT NOT NULL DEFAULT 26,
-          present_days NUMERIC NOT NULL DEFAULT 26,
-          leave_days NUMERIC NOT NULL DEFAULT 0,
-          lop_days NUMERIC NOT NULL DEFAULT 0,
-          basic_salary NUMERIC NOT NULL DEFAULT 0,
-          allowances NUMERIC NOT NULL DEFAULT 0,
-          gross_salary NUMERIC NOT NULL DEFAULT 0,
-          deductions NUMERIC NOT NULL DEFAULT 0,
-          net_salary NUMERIC NOT NULL DEFAULT 0,
-          breakdown JSONB NOT NULL DEFAULT '{}'::jsonb,
-          status TEXT NOT NULL DEFAULT 'GENERATED',
-          paid_at TIMESTAMPTZ,
-          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-          UNIQUE (tenant_id, staff_id, month)
-        )
-      `);
-      await this.prisma.$executeRawUnsafe(`ALTER TABLE saas_payroll_runs ADD COLUMN IF NOT EXISTS breakdown JSONB NOT NULL DEFAULT '{}'::jsonb`);
-      await this.prisma.$executeRawUnsafe(`ALTER TABLE saas_payroll_runs ALTER COLUMN present_days TYPE NUMERIC USING present_days::numeric`);
-      await this.prisma.$executeRawUnsafe(`ALTER TABLE saas_payroll_runs ALTER COLUMN leave_days TYPE NUMERIC USING leave_days::numeric`);
-      await this.prisma.$executeRawUnsafe(`ALTER TABLE saas_payroll_runs ALTER COLUMN lop_days TYPE NUMERIC USING lop_days::numeric`);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_payroll_auto_runs (
-          tenant_id TEXT NOT NULL,
-          month TEXT NOT NULL,
-          trigger_date TEXT NOT NULL,
-          generated_count INT NOT NULL DEFAULT 0,
-          ran_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-          PRIMARY KEY (tenant_id, month)
-        )
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_staff_settings (
-          tenant_id TEXT PRIMARY KEY,
-          data JSONB NOT NULL DEFAULT '{}'::jsonb,
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_salary_templates (
-          id TEXT PRIMARY KEY,
-          tenant_id TEXT NOT NULL,
-          name TEXT NOT NULL,
-          description TEXT,
-          pay_type TEXT NOT NULL DEFAULT 'MONTHLY',
-          base_amount NUMERIC NOT NULL DEFAULT 0,
-          components JSONB NOT NULL DEFAULT '[]'::jsonb,
-          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_leave_templates (
-          id TEXT PRIMARY KEY,
-          tenant_id TEXT NOT NULL,
-          name TEXT NOT NULL,
-          description TEXT,
-          convert_excess_to_lop BOOLEAN NOT NULL DEFAULT true,
-          quotas JSONB NOT NULL DEFAULT '[]'::jsonb,
-          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        )
-      `);
-      this.tablesEnsured = true;
-      return true;
-    } catch {
-      return false;
-    }
+    if (this.tablesPromise) return this.tablesPromise;
+    this.tablesPromise = (async () => {
+      try {
+        const check = await this.prisma.$queryRawUnsafe<Array<{ ready?: boolean }>>(
+          `SELECT (
+            to_regclass('public.saas_staff_extended_profiles') IS NOT NULL AND
+            to_regclass('public.saas_payroll_runs') IS NOT NULL AND
+            to_regclass('public.saas_payroll_auto_runs') IS NOT NULL AND
+            to_regclass('public.saas_staff_settings') IS NOT NULL AND
+            to_regclass('public.saas_salary_templates') IS NOT NULL AND
+            to_regclass('public.saas_leave_templates') IS NOT NULL AND
+            EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = current_schema()
+                AND table_name = 'saas_payroll_runs'
+                AND column_name = 'breakdown'
+            )
+          ) AS ready`,
+        ).catch(() => []);
+        if (Array.isArray(check) && check[0]?.ready === true) {
+          this.tablesEnsured = true;
+          return true;
+        }
+
+        await Promise.all([
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_staff_extended_profiles (
+              staff_id TEXT NOT NULL,
+              tenant_id TEXT NOT NULL,
+              data JSONB NOT NULL DEFAULT '{}'::jsonb,
+              updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              PRIMARY KEY (staff_id, tenant_id)
+            )
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_payroll_runs (
+              id TEXT PRIMARY KEY,
+              tenant_id TEXT NOT NULL,
+              staff_id TEXT NOT NULL,
+              staff_name TEXT NOT NULL,
+              employee_code TEXT,
+              department TEXT,
+              month TEXT NOT NULL,
+              working_days INT NOT NULL DEFAULT 26,
+              present_days NUMERIC NOT NULL DEFAULT 26,
+              leave_days NUMERIC NOT NULL DEFAULT 0,
+              lop_days NUMERIC NOT NULL DEFAULT 0,
+              basic_salary NUMERIC NOT NULL DEFAULT 0,
+              allowances NUMERIC NOT NULL DEFAULT 0,
+              gross_salary NUMERIC NOT NULL DEFAULT 0,
+              deductions NUMERIC NOT NULL DEFAULT 0,
+              net_salary NUMERIC NOT NULL DEFAULT 0,
+              breakdown JSONB NOT NULL DEFAULT '{}'::jsonb,
+              status TEXT NOT NULL DEFAULT 'GENERATED',
+              paid_at TIMESTAMPTZ,
+              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              UNIQUE (tenant_id, staff_id, month)
+            )
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_payroll_auto_runs (
+              tenant_id TEXT NOT NULL,
+              month TEXT NOT NULL,
+              trigger_date TEXT NOT NULL,
+              generated_count INT NOT NULL DEFAULT 0,
+              ran_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              PRIMARY KEY (tenant_id, month)
+            )
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_staff_settings (
+              tenant_id TEXT PRIMARY KEY,
+              data JSONB NOT NULL DEFAULT '{}'::jsonb,
+              updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_salary_templates (
+              id TEXT PRIMARY KEY,
+              tenant_id TEXT NOT NULL,
+              name TEXT NOT NULL,
+              description TEXT,
+              pay_type TEXT NOT NULL DEFAULT 'MONTHLY',
+              base_amount NUMERIC NOT NULL DEFAULT 0,
+              components JSONB NOT NULL DEFAULT '[]'::jsonb,
+              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_leave_templates (
+              id TEXT PRIMARY KEY,
+              tenant_id TEXT NOT NULL,
+              name TEXT NOT NULL,
+              description TEXT,
+              convert_excess_to_lop BOOLEAN NOT NULL DEFAULT true,
+              quotas JSONB NOT NULL DEFAULT '[]'::jsonb,
+              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+          `),
+        ]);
+        await this.prisma.$executeRawUnsafe(`
+          ALTER TABLE saas_payroll_runs
+            ADD COLUMN IF NOT EXISTS breakdown JSONB NOT NULL DEFAULT '{}'::jsonb,
+            ALTER COLUMN present_days TYPE NUMERIC USING present_days::numeric,
+            ALTER COLUMN leave_days TYPE NUMERIC USING leave_days::numeric,
+            ALTER COLUMN lop_days TYPE NUMERIC USING lop_days::numeric
+        `);
+        this.tablesEnsured = true;
+        return true;
+      } catch {
+        return false;
+      } finally {
+        this.tablesPromise = null;
+      }
+    })();
+    return this.tablesPromise;
   }
 
   private hashPayrollPin(tenantId: string, staffId: string, pin: string): string {
@@ -2856,14 +2889,45 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
-    const [detail, ext, classes] = await Promise.all([
-      this.getStaffById(tenantId, staff.id),
+    const [approvedLeaves, ext, settings, classes] = await Promise.all([
+      this.prisma.saasLeave?.findMany({
+        where: { tenantId, staffId: staff.id, status: 'APPROVED' },
+        select: { type: true, days: true },
+      }) ?? Promise.resolve([]),
       this.getExtendedProfile(tenantId, staff.id),
+      this.getStaffSettings(tenantId),
       this.buildLiveStaffClasses(tenantId, staff),
     ]);
 
+    const usedCasual = approvedLeaves.filter((l) => l.type === 'CASUAL').reduce((s, l) => s + Number(l.days || 1), 0);
+    const usedSick = approvedLeaves.filter((l) => l.type === 'SICK').reduce((s, l) => s + Number(l.days || 1), 0);
+    const usedEarned = approvedLeaves.filter((l) => l.type === 'EARNED').reduce((s, l) => s + Number(l.days || 1), 0);
+
+    const quotaMap = new Map<string, number>((settings.leaveTypes || []).map((lt: any) => [lt.id, Number(lt.daysPerYear || 0)]));
+    let activeLeaveTemplateQuotas: any[] | null = Array.isArray(ext?.leaveConfig?.quotas) ? ext.leaveConfig.quotas : null;
+    if (!activeLeaveTemplateQuotas && (ext?.leaveTemplateId || ext?.leaveTemplate)) {
+      const lTemplates = await this.getLeaveTemplates(tenantId);
+      const matched = lTemplates.find(
+        (t) => t.id === ext.leaveTemplateId || t.name.toLowerCase() === String(ext.leaveTemplate || '').toLowerCase(),
+      );
+      if (matched) activeLeaveTemplateQuotas = matched.quotas;
+    }
+    if (Array.isArray(activeLeaveTemplateQuotas)) {
+      for (const q of activeLeaveTemplateQuotas) {
+        quotaMap.set(q.type, Number(q.daysPerYear || 0));
+      }
+    }
+
+    const leaveBalance = [
+      { type: 'CASUAL', total: quotaMap.get('CASUAL') ?? 12, used: usedCasual },
+      { type: 'SICK', total: quotaMap.get('SICK') ?? 10, used: usedSick },
+      ...(quotaMap.has('EARNED') || usedEarned > 0
+        ? [{ type: 'EARNED', total: quotaMap.get('EARNED') ?? 15, used: usedEarned }]
+        : []),
+    ];
+
     const balMap = new Map<string, number>();
-    for (const b of detail.leaveBalance || []) {
+    for (const b of leaveBalance) {
       balMap.set(b.type, Math.max(0, Number(b.total || 0) - Number(b.used || 0)));
     }
 

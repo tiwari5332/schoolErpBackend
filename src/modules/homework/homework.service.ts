@@ -39,6 +39,7 @@ export interface HomeworkActor {
 @Injectable()
 export class HomeworkService {
   private tablesEnsured = false;
+  private tablesPromise: Promise<void> | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -159,118 +160,129 @@ export class HomeworkService {
   async ensureTables(): Promise<void> {
     if (this.tablesEnsured) return;
     if (typeof this.prisma.$executeRawUnsafe !== 'function') return;
+    if (this.tablesPromise) return this.tablesPromise;
 
-    await this.prisma.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS saas_homeworks (
-        id TEXT PRIMARY KEY,
-        tenant_id TEXT NOT NULL,
-        class_id TEXT NOT NULL,
-        section_id TEXT,
-        class_name TEXT NOT NULL,
-        subject TEXT NOT NULL,
-        title TEXT NOT NULL,
-        description TEXT DEFAULT '',
-        due_date TEXT NOT NULL,
-        submission_type TEXT NOT NULL DEFAULT 'FILE_OR_NOTE',
-        max_marks INT,
-        allow_late BOOLEAN NOT NULL DEFAULT true,
-        attachment_name TEXT,
-        attachment_url TEXT,
-        attachment_mime_type TEXT,
-        attachment_size_bytes INT DEFAULT 0,
-        teacher_id TEXT,
-        teacher_name TEXT NOT NULL,
-        total_students INT NOT NULL DEFAULT 0,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
+    this.tablesPromise = (async () => {
+      try {
+        if (typeof this.prisma.$queryRawUnsafe === 'function') {
+          const check = await this.prisma.$queryRawUnsafe<Array<{ ready?: boolean }>>(
+            `SELECT (
+              to_regclass('public.saas_homeworks') IS NOT NULL AND
+              to_regclass('public.saas_homework_submissions') IS NOT NULL AND
+              to_regclass('public.saas_homework_files') IS NOT NULL AND
+              EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'saas_homework_submissions'
+                  AND column_name = 'graded_at'
+              )
+            ) AS ready`,
+          ).catch(() => []);
+          if (Array.isArray(check) && check[0]?.ready === true) {
+            this.tablesEnsured = true;
+            return;
+          }
+        }
 
-    await this.prisma.$executeRawUnsafe(
-      `ALTER TABLE saas_homeworks ADD COLUMN IF NOT EXISTS submission_type TEXT NOT NULL DEFAULT 'FILE_OR_NOTE'`,
-    );
-    await this.prisma.$executeRawUnsafe(
-      `ALTER TABLE saas_homeworks ADD COLUMN IF NOT EXISTS max_marks INT`,
-    );
-    await this.prisma.$executeRawUnsafe(
-      `ALTER TABLE saas_homeworks ADD COLUMN IF NOT EXISTS allow_late BOOLEAN NOT NULL DEFAULT true`,
-    );
-    await this.prisma.$executeRawUnsafe(
-      `ALTER TABLE saas_homeworks ADD COLUMN IF NOT EXISTS attachment_mime_type TEXT`,
-    );
-    await this.prisma.$executeRawUnsafe(
-      `ALTER TABLE saas_homeworks ADD COLUMN IF NOT EXISTS attachment_size_bytes INT DEFAULT 0`,
-    );
-    await this.prisma.$executeRawUnsafe(
-      `ALTER TABLE saas_homeworks ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`,
-    );
+        await Promise.all([
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_homeworks (
+              id TEXT PRIMARY KEY,
+              tenant_id TEXT NOT NULL,
+              class_id TEXT NOT NULL,
+              section_id TEXT,
+              class_name TEXT NOT NULL,
+              subject TEXT NOT NULL,
+              title TEXT NOT NULL,
+              description TEXT DEFAULT '',
+              due_date TEXT NOT NULL,
+              submission_type TEXT NOT NULL DEFAULT 'FILE_OR_NOTE',
+              max_marks INT,
+              allow_late BOOLEAN NOT NULL DEFAULT true,
+              attachment_name TEXT,
+              attachment_url TEXT,
+              attachment_mime_type TEXT,
+              attachment_size_bytes INT DEFAULT 0,
+              teacher_id TEXT,
+              teacher_name TEXT NOT NULL,
+              total_students INT NOT NULL DEFAULT 0,
+              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_homework_submissions (
+              id TEXT PRIMARY KEY,
+              tenant_id TEXT NOT NULL,
+              homework_id TEXT NOT NULL,
+              student_id TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'submitted',
+              grade TEXT,
+              score NUMERIC,
+              teacher_feedback TEXT,
+              attachment_name TEXT,
+              attachment_mime_type TEXT,
+              attachment_size_bytes INT DEFAULT 0,
+              note TEXT,
+              graded_by TEXT,
+              graded_at TIMESTAMPTZ,
+              submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+              UNIQUE (tenant_id, homework_id, student_id)
+            )
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_homework_files (
+              id TEXT PRIMARY KEY,
+              tenant_id TEXT NOT NULL,
+              homework_id TEXT NOT NULL,
+              student_id TEXT,
+              name TEXT NOT NULL,
+              mime_type TEXT NOT NULL,
+              size_bytes INT NOT NULL DEFAULT 0,
+              content_base64 TEXT NOT NULL,
+              uploaded_by TEXT,
+              created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+          `),
+        ]);
 
-    await this.prisma.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS saas_homework_submissions (
-        id TEXT PRIMARY KEY,
-        tenant_id TEXT NOT NULL,
-        homework_id TEXT NOT NULL,
-        student_id TEXT NOT NULL,
-        status TEXT NOT NULL DEFAULT 'submitted',
-        grade TEXT,
-        score NUMERIC,
-        teacher_feedback TEXT,
-        attachment_name TEXT,
-        attachment_mime_type TEXT,
-        attachment_size_bytes INT DEFAULT 0,
-        note TEXT,
-        graded_by TEXT,
-        graded_at TIMESTAMPTZ,
-        submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        UNIQUE (tenant_id, homework_id, student_id)
-      )
-    `);
+        await Promise.all([
+          this.prisma.$executeRawUnsafe(`
+            ALTER TABLE saas_homeworks
+              ADD COLUMN IF NOT EXISTS submission_type TEXT NOT NULL DEFAULT 'FILE_OR_NOTE',
+              ADD COLUMN IF NOT EXISTS max_marks INT,
+              ADD COLUMN IF NOT EXISTS allow_late BOOLEAN NOT NULL DEFAULT true,
+              ADD COLUMN IF NOT EXISTS attachment_mime_type TEXT,
+              ADD COLUMN IF NOT EXISTS attachment_size_bytes INT DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          `),
+          this.prisma.$executeRawUnsafe(`
+            ALTER TABLE saas_homework_submissions
+              ADD COLUMN IF NOT EXISTS score NUMERIC,
+              ADD COLUMN IF NOT EXISTS teacher_feedback TEXT,
+              ADD COLUMN IF NOT EXISTS attachment_mime_type TEXT,
+              ADD COLUMN IF NOT EXISTS attachment_size_bytes INT DEFAULT 0,
+              ADD COLUMN IF NOT EXISTS graded_by TEXT,
+              ADD COLUMN IF NOT EXISTS graded_at TIMESTAMPTZ
+          `),
+          this.prisma.$executeRawUnsafe(
+            `CREATE INDEX IF NOT EXISTS idx_saas_hw_files_scope ON saas_homework_files (tenant_id, homework_id, student_id)`,
+          ),
+          this.prisma.$executeRawUnsafe(
+            `CREATE INDEX IF NOT EXISTS idx_saas_homeworks_tenant_class ON saas_homeworks (tenant_id, class_id, section_id)`,
+          ),
+          this.prisma.$executeRawUnsafe(
+            `CREATE INDEX IF NOT EXISTS idx_saas_hw_sub_tenant_hw ON saas_homework_submissions (tenant_id, homework_id)`,
+          ),
+        ]);
 
-    await this.prisma.$executeRawUnsafe(
-      `ALTER TABLE saas_homework_submissions ADD COLUMN IF NOT EXISTS score NUMERIC`,
-    );
-    await this.prisma.$executeRawUnsafe(
-      `ALTER TABLE saas_homework_submissions ADD COLUMN IF NOT EXISTS teacher_feedback TEXT`,
-    );
-    await this.prisma.$executeRawUnsafe(
-      `ALTER TABLE saas_homework_submissions ADD COLUMN IF NOT EXISTS attachment_mime_type TEXT`,
-    );
-    await this.prisma.$executeRawUnsafe(
-      `ALTER TABLE saas_homework_submissions ADD COLUMN IF NOT EXISTS attachment_size_bytes INT DEFAULT 0`,
-    );
-    await this.prisma.$executeRawUnsafe(
-      `ALTER TABLE saas_homework_submissions ADD COLUMN IF NOT EXISTS graded_by TEXT`,
-    );
-    await this.prisma.$executeRawUnsafe(
-      `ALTER TABLE saas_homework_submissions ADD COLUMN IF NOT EXISTS graded_at TIMESTAMPTZ`,
-    );
+        this.tablesEnsured = true;
+      } finally {
+        this.tablesPromise = null;
+      }
+    })();
 
-    await this.prisma.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS saas_homework_files (
-        id TEXT PRIMARY KEY,
-        tenant_id TEXT NOT NULL,
-        homework_id TEXT NOT NULL,
-        student_id TEXT,
-        name TEXT NOT NULL,
-        mime_type TEXT NOT NULL,
-        size_bytes INT NOT NULL DEFAULT 0,
-        content_base64 TEXT NOT NULL,
-        uploaded_by TEXT,
-        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-      )
-    `);
-
-    await this.prisma.$executeRawUnsafe(
-      `CREATE INDEX IF NOT EXISTS idx_saas_hw_files_scope ON saas_homework_files (tenant_id, homework_id, student_id)`,
-    );
-    await this.prisma.$executeRawUnsafe(
-      `CREATE INDEX IF NOT EXISTS idx_saas_homeworks_tenant_class ON saas_homeworks (tenant_id, class_id, section_id)`,
-    );
-    await this.prisma.$executeRawUnsafe(
-      `CREATE INDEX IF NOT EXISTS idx_saas_hw_sub_tenant_hw ON saas_homework_submissions (tenant_id, homework_id)`,
-    );
-
-    this.tablesEnsured = true;
+    return this.tablesPromise;
   }
 
   private async findUserInTenant(tenantId: string, userId: string): Promise<any | null> {

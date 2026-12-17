@@ -3644,7 +3644,7 @@
       },
       "post": {
         "operationId": "THREAD_CREATE",
-        "summary": "Start thread with parent of a student",
+        "summary": "Start thread with parent or teacher of a student",
         "security": [
           {
             "bearerAuth": []

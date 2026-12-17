@@ -15,8 +15,10 @@ import { RequireRole } from '../../common/decorators/permissions.decorator';
 import {
   PortalLeaveApplySchema,
   PortalAttendanceQuerySchema,
+  PortalResultsQuerySchema,
   PortalLeaveApplyDto,
   PortalAttendanceQueryDto,
+  PortalResultsQueryDto,
 } from './dto/portal.dto';
 import { DomainError } from '../../common/domain.error';
 
@@ -79,9 +81,11 @@ export class PortalController {
   async getResults(
     @CurrentUser() user: CurrentUserPayload,
     @Param('studentId') studentId: string,
+    @Query() query: unknown,
   ) {
     await this.portalService.assertStudentAccess(user.tenantId, user, studentId);
-    return this.portalService.getResults(user.tenantId, studentId);
+    const queryDto = validate<PortalResultsQueryDto>(PortalResultsQuerySchema, query || {});
+    return this.portalService.getResults(user.tenantId, studentId, queryDto);
   }
 
   @Endpoint('PORTAL_LEAVE_APPLY')
@@ -108,6 +112,18 @@ export class PortalController {
   }
 
   @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PARENT', 'STUDENT')
+  @Post('/portal/children/:studentId/leaves/:leaveId/cancel')
+  @HttpCode(HttpStatus.OK)
+  async cancelLeave(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+    @Param('leaveId') leaveId: string,
+  ) {
+    await this.portalService.assertStudentAccess(user.tenantId, user, studentId);
+    return this.portalService.cancelLeave(user.tenantId, studentId, leaveId, user.userId);
+  }
+
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PARENT', 'STUDENT')
   @Get('/portal/children/:studentId/profile')
   async getProfile(
     @CurrentUser() user: CurrentUserPayload,
@@ -115,6 +131,36 @@ export class PortalController {
   ) {
     await this.portalService.assertStudentAccess(user.tenantId, user, studentId);
     return this.portalService.getProfile(user.tenantId, studentId);
+  }
+
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER', 'PARENT', 'STUDENT')
+  @Get('/portal/children/:studentId/timetable')
+  async getTimetable(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+  ) {
+    await this.portalService.assertStudentAccess(user.tenantId, user, studentId);
+    return this.portalService.getTimetable(user.tenantId, studentId);
+  }
+
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER', 'PARENT', 'STUDENT')
+  @Get('/portal/children/:studentId/exams')
+  async getExams(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+  ) {
+    await this.portalService.assertStudentAccess(user.tenantId, user, studentId);
+    return this.portalService.getExams(user.tenantId, studentId);
+  }
+
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER', 'PARENT', 'STUDENT')
+  @Get('/portal/children/:studentId/teachers')
+  async getTeachers(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+  ) {
+    await this.portalService.assertStudentAccess(user.tenantId, user, studentId);
+    return this.portalService.getTeachers(user.tenantId, studentId);
   }
 }
 

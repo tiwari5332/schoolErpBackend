@@ -62,7 +62,7 @@ export type IdPrefix =
 
 const counters = new Map<string, number>();
 const schoolCodeCache = new Map<string, string>();
-let sequenceTableReady = false;
+const sequenceTablePrisms = new WeakMap<object, Promise<void>>();
 
 function normalizeEntityCode(prefix?: string): string {
   const clean = (prefix || 'REC').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6) || 'REC';
@@ -85,18 +85,25 @@ export class IdGenerator {
   constructor(@Optional() private readonly prisma?: PrismaService) {}
 
   private async ensureSequenceTable() {
-    if (sequenceTableReady || !this.prisma?.$executeRawUnsafe) return;
-    try {
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_id_sequences (
-          seq_key VARCHAR(96) PRIMARY KEY,
-          last_val INTEGER NOT NULL DEFAULT 0
-        );
-      `);
-      sequenceTableReady = true;
-    } catch {
-      // Ignore in mocked test environments
-    }
+    if (!this.prisma || typeof this.prisma.$executeRawUnsafe !== 'function') return;
+    const cached = sequenceTablePrisms.get(this.prisma);
+    if (cached) return cached;
+
+    const promise = (async () => {
+      try {
+        await this.prisma!.$executeRawUnsafe(`
+          CREATE TABLE IF NOT EXISTS saas_id_sequences (
+            seq_key VARCHAR(96) PRIMARY KEY,
+            last_val INTEGER NOT NULL DEFAULT 0
+          );
+        `);
+      } catch {
+        sequenceTablePrisms.delete(this.prisma!);
+      }
+    })();
+
+    sequenceTablePrisms.set(this.prisma, promise);
+    return promise;
   }
 
   /**

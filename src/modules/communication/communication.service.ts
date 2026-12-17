@@ -5,7 +5,7 @@ import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
-import { assertTenantId } from '../../common/tenant-guard.util';
+import { assertLinkedStudentAccess, assertTenantId } from '../../common/tenant-guard.util';
 import {
   dispatchInAppNotifications,
   resolveLinkedStudentClassIds,
@@ -67,7 +67,7 @@ export class CommunicationService {
     _clock: Clock,
     private readonly idGen: IdGenerator,
     @Optional() private readonly mailService?: MailService,
-  ) {}
+  ) { }
 
   // ----------------------------------------------------
   // NOTICES
@@ -520,13 +520,41 @@ export class CommunicationService {
     }
 
     const threadIds = threads.map((t) => t.id);
-    // Batch load messages if findMany supports threadId filtering, else fall back cleanly per thread
-    const allMessages = await this.prisma.saasChatMessage
-      .findMany({
-        where: { tenantId: safeTenantId },
-        orderBy: { sentAt: 'desc' },
-      })
-      .catch(() => []);
+    const allParticipantIds = Array.from(
+      new Set(
+        threads.flatMap((t) =>
+          Array.isArray(t.participantIds) ? t.participantIds.map(String).filter(Boolean) : [],
+        ),
+      ),
+    );
+    // Batch load messages & participant display profiles in parallel (zero N+1)
+    const [allMessages, participantUsers] = await Promise.all([
+      this.prisma.saasChatMessage
+        .findMany({
+          where: { tenantId: safeTenantId, threadId: { in: threadIds } },
+          orderBy: { sentAt: 'desc' },
+        })
+        .catch(() => []),
+      allParticipantIds.length > 0 && typeof this.prisma.user?.findMany === 'function'
+        ? this.prisma.user
+            .findMany({
+              where: { tenantId: safeTenantId, id: { in: allParticipantIds } },
+              select: { id: true, tenantId: true, name: true, roleKey: true },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const participantById = new Map<string, { id: string; name: string; roleKey?: string }>();
+    for (const u of participantUsers || []) {
+      if (!u?.id) continue;
+      if (u.tenantId && u.tenantId !== safeTenantId) continue;
+      participantById.set(String(u.id), {
+        id: String(u.id),
+        name: String(u.name || 'User'),
+        roleKey: u.roleKey || undefined,
+      });
+    }
 
     const lastMsgMap = new Map<string, any>();
     const unreadMap = new Map<string, number>();
@@ -541,31 +569,38 @@ export class CommunicationService {
       }
     }
 
+    const usePerThreadFallback = allMessages.length === 0 && Boolean(this.prisma.saasChatMessage.findFirst);
     const items = await Promise.all(
       threads.map(async (t) => {
         let lastMsg = lastMsgMap.get(t.id);
         let unreadCount = unreadMap.get(t.id) ?? 0;
-        if (!lastMsg && this.prisma.saasChatMessage.findFirst) {
-          lastMsg = await this.prisma.saasChatMessage.findFirst({
-            where: { threadId: t.id },
-            orderBy: { sentAt: 'desc' },
-          });
-          unreadCount = await this.prisma.saasChatMessage.count({
-            where: { threadId: t.id, isRead: false, senderId: { not: userId } },
-          });
+        if (!lastMsg && usePerThreadFallback) {
+          const [fallbackLast, fallbackUnread] = await Promise.all([
+            this.prisma.saasChatMessage.findFirst({
+              where: { threadId: t.id },
+              orderBy: { sentAt: 'desc' },
+            }),
+            this.prisma.saasChatMessage.count({
+              where: { threadId: t.id, isRead: false, senderId: { not: userId } },
+            }),
+          ]);
+          lastMsg = fallbackLast;
+          unreadCount = fallbackUnread;
         }
 
+        const pIds = Array.isArray(t.participantIds) ? t.participantIds.map(String) : [];
         return {
           id: t.id,
           subject: t.subject || 'Direct Message',
           studentId: t.studentId || null,
-          participantIds: Array.isArray(t.participantIds) ? t.participantIds : [],
+          participantIds: pIds,
+          participants: pIds.map((pid) => participantById.get(pid)).filter(Boolean),
           lastMessage: lastMsg
             ? {
-                content: lastMsg.content,
-                sentAt: lastMsg.sentAt.toISOString(),
-                senderName: lastMsg.senderName,
-              }
+              content: lastMsg.content,
+              sentAt: lastMsg.sentAt.toISOString(),
+              senderName: lastMsg.senderName,
+            }
             : null,
           unreadCount,
         };
@@ -575,15 +610,156 @@ export class CommunicationService {
     return { items };
   }
 
-  async createThread(tenantId: string, userId: string, dto: ThreadCreateDto) {
-    const threadId = await this.idGen.nextId('THR', tenantId);
+  async createThread(
+    tenantId: string,
+    userId: string,
+    dto: ThreadCreateDto,
+    actor?: CommunicationActor,
+  ) {
+    const safeTenantId = assertTenantId(tenantId);
+    const senderUser = typeof this.prisma.user?.findFirst === 'function'
+      ? await this.prisma.user
+          .findFirst({ where: { id: userId, tenantId: safeTenantId } })
+          .catch(() => null)
+      : null;
 
-    const participants = Array.from(new Set([userId, ...dto.participantIds]));
+    const callerRole = String(actor?.roleKey || senderUser?.roleKey || '').trim().toUpperCase();
+    const isPortalCaller = callerRole === 'PARENT' || callerRole === 'STUDENT';
+
+    const otherParticipantIds = Array.from(
+      new Set(
+        (dto.participantIds || [])
+          .map((id) => String(id || '').trim())
+          .filter((id) => id.length > 0 && id !== userId),
+      ),
+    );
+
+    if (isPortalCaller) {
+      if (dto.studentId) {
+        await assertLinkedStudentAccess(
+          this.prisma,
+          safeTenantId,
+          { userId, roleKey: callerRole },
+          dto.studentId,
+        );
+      }
+
+      if (otherParticipantIds.length === 0) {
+        throw new DomainError(
+          'VALIDATION_ERROR',
+          'At least one active staff or teacher recipient is required',
+        );
+      }
+
+      const recipientUsers: any[] =
+        typeof this.prisma.user?.findMany === 'function'
+          ? await this.prisma.user
+              .findMany({
+                where: { tenantId: safeTenantId, id: { in: otherParticipantIds } },
+                select: {
+                  id: true,
+                  tenantId: true,
+                  roleKey: true,
+                  status: true,
+                  linkedStaffId: true,
+                },
+              })
+              .catch(() => [])
+          : typeof this.prisma.user?.findFirst === 'function'
+            ? (
+                await Promise.all(
+                  otherParticipantIds.map((pid) =>
+                    this.prisma.user
+                      .findFirst({ where: { id: pid, tenantId: safeTenantId } })
+                      .catch(() => null),
+                  ),
+                )
+              ).filter(Boolean)
+            : [];
+
+      const recipientMap = new Map<string, any>();
+      for (const ru of recipientUsers || []) {
+        if (!ru?.id) continue;
+        if (ru.tenantId && ru.tenantId !== safeTenantId) continue;
+        recipientMap.set(String(ru.id), ru);
+      }
+
+      const revokedStaffIds = new Set<string>();
+      const revokedStaffUserIds = new Set<string>();
+      if (typeof this.prisma.saasStaff?.findMany === 'function') {
+        const staffRows = await this.prisma.saasStaff
+          .findMany({
+            where: { tenantId: safeTenantId },
+            select: { id: true, userId: true, status: true },
+          })
+          .catch(() => []);
+        for (const st of staffRows || []) {
+          const stStatus = String(st?.status || 'ACTIVE').trim().toUpperCase();
+          if (stStatus !== 'ACTIVE') {
+            if (st.id) revokedStaffIds.add(String(st.id));
+            if (st.userId) revokedStaffUserIds.add(String(st.userId));
+          }
+        }
+      }
+
+      for (const pid of otherParticipantIds) {
+        const target = recipientMap.get(pid);
+        if (!target) {
+          throw new DomainError(
+            'FORBIDDEN',
+            'Parents and students can only start conversations with active staff members in their school',
+          );
+        }
+        const targetStatus = String(target.status || 'ACTIVE').trim().toUpperCase();
+        const targetRole = String(target.roleKey || '').trim().toUpperCase();
+        if (
+          targetStatus !== 'ACTIVE' ||
+          !targetRole ||
+          targetRole === 'PARENT' ||
+          targetRole === 'STUDENT' ||
+          revokedStaffUserIds.has(pid) ||
+          (target.linkedStaffId && revokedStaffIds.has(String(target.linkedStaffId)))
+        ) {
+          throw new DomainError(
+            'FORBIDDEN',
+            'Parents and students can only start conversations with active staff, teachers, or administrators',
+          );
+        }
+      }
+    } else {
+      if (dto.studentId && typeof this.prisma.saasStudent?.findFirst === 'function') {
+        const student = await this.prisma.saasStudent
+          .findFirst({ where: { id: dto.studentId, tenantId: safeTenantId }, select: { id: true } })
+          .catch(() => null);
+        if (!student) {
+          throw new DomainError('NOT_FOUND', 'Student not found');
+        }
+      }
+      if (otherParticipantIds.length > 0 && typeof this.prisma.user?.findMany === 'function') {
+        const foundUsers = await this.prisma.user
+          .findMany({
+            where: { tenantId: safeTenantId, id: { in: otherParticipantIds } },
+            select: { id: true, tenantId: true },
+          })
+          .catch(() => []);
+        const foundIds = new Set(
+          (foundUsers || [])
+            .filter((u: any) => !u.tenantId || u.tenantId === safeTenantId)
+            .map((u: any) => String(u.id)),
+        );
+        if (otherParticipantIds.some((pid) => !foundIds.has(pid))) {
+          throw new DomainError('FORBIDDEN', 'All thread participants must belong to the same school');
+        }
+      }
+    }
+
+    const threadId = await this.idGen.nextId('THR', safeTenantId);
+    const participants = Array.from(new Set([userId, ...otherParticipantIds]));
 
     const thread = await this.prisma.saasChatThread.create({
       data: {
         id: threadId,
-        tenantId,
+        tenantId: safeTenantId,
         subject: dto.subject || null,
         studentId: dto.studentId || null,
         participantIds: participants,
@@ -591,18 +767,13 @@ export class CommunicationService {
       },
     });
 
-    // Resolve sender name
-    let senderName = 'User';
-    const user = await this.prisma.user.findFirst({
-      where: { id: userId, tenantId },
-    });
-    if (user) senderName = user.name;
+    const senderName = senderUser?.name || 'User';
 
-    const msgId = await this.idGen.nextId('MSG', tenantId);
+    const msgId = await this.idGen.nextId('MSG', safeTenantId);
     await this.prisma.saasChatMessage.create({
       data: {
         id: msgId,
-        tenantId,
+        tenantId: safeTenantId,
         threadId,
         senderId: userId,
         senderName,
@@ -734,13 +905,13 @@ export class CommunicationService {
       }),
       linkedClassSet.size > 0
         ? this.prisma.saasNotice.findMany({
-            where: {
-              tenantId: safeTenantId,
-              targetAudience: 'CLASS',
-            },
-            orderBy: { publishedAt: 'desc' },
-            take: 100,
-          })
+          where: {
+            tenantId: safeTenantId,
+            targetAudience: 'CLASS',
+          },
+          orderBy: { publishedAt: 'desc' },
+          take: 100,
+        })
         : Promise.resolve([]),
     ]);
 

@@ -61,8 +61,9 @@ export class TokenService {
     const accessToken = this.generateAccessToken(user);
     const rawRefreshToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = this.hashToken(rawRefreshToken);
-    const familyId = await this.idGen.nextId('RTF', user.tenantId || undefined);
-    const tokenId = await this.idGen.nextId('RT', user.tenantId || undefined);
+    // Use CSPRNG opaque IDs instead of synchronized DB sequence counters to avoid 2-4 sequential RTTs on login/2FA
+    const familyId = this.idGen.generate('RTF');
+    const tokenId = this.idGen.generate('RT');
     const expiresInDays = rememberMe ? 30 : 7;
     const expiresAt = new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000);
 
@@ -144,28 +145,29 @@ export class TokenService {
       }
     }
 
-    // Revoke current token
-    await this.prisma.refreshToken.update({
-      where: { id: tokenRecord.id },
-      data: { isRevoked: true },
-    });
-
     // Create next token in family
     const nextRawToken = crypto.randomBytes(32).toString('hex');
     const nextTokenHash = this.hashToken(nextRawToken);
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    const nextTokenId = this.idGen.generate('RT');
 
-    const nextTokenId = await this.idGen.nextId('RT', user.tenantId || undefined);
-    await this.prisma.refreshToken.create({
-      data: {
-        id: nextTokenId,
-        userId: tokenRecord.userId,
-        tokenHash: nextTokenHash,
-        familyId: tokenRecord.familyId,
-        expiresAt,
-        isRevoked: false,
-      },
-    });
+    // Revoke current token & insert next rotated token in parallel (distinct rows)
+    await Promise.all([
+      this.prisma.refreshToken.update({
+        where: { id: tokenRecord.id },
+        data: { isRevoked: true },
+      }),
+      this.prisma.refreshToken.create({
+        data: {
+          id: nextTokenId,
+          userId: tokenRecord.userId,
+          tokenHash: nextTokenHash,
+          familyId: tokenRecord.familyId,
+          expiresAt,
+          isRevoked: false,
+        },
+      }),
+    ]);
 
     const permissions = Array.isArray(user.role?.permissions) ? (user.role.permissions as string[]) : [];
     const roleKey = (user.role as any)?.key || user.roleKey;

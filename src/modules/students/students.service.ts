@@ -1,4 +1,4 @@
-import { Injectable, OnModuleInit, Optional } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import * as crypto from 'crypto';
 import * as argon2 from 'argon2';
 import PDFDocument from 'pdfkit';
@@ -10,6 +10,8 @@ import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
 import { assertLinkedStudentAccess, assertTenantId } from '../../common/tenant-guard.util';
 import { dispatchInAppNotifications, resolveTargetUserIds } from '../../common/notification.util';
+import { syncStudentLeaveApproval } from '../../common/student-leave.util';
+import { provisionPortalUserAccount } from '../../common/portal-account.util';
 import {
   StudentsQueryDto,
   StudentCreateDto,
@@ -26,6 +28,7 @@ import {
 
 @Injectable()
 export class StudentsService implements OnModuleInit {
+  private readonly logger = new Logger(StudentsService.name);
   private readonly idCardBatchCache = new Map<string, { tenantId: string; buffer: Buffer; fileName: string; createdAt: number }>();
 
   constructor(
@@ -35,7 +38,14 @@ export class StudentsService implements OnModuleInit {
     @Optional() private readonly mailService?: MailService,
   ) {}
 
+  private tablesEnsured = false;
+  private tablesPromise: Promise<void> | null = null;
+
   async onModuleInit() {
+    if (process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL)) {
+      void this.ensureStudentTables();
+      return;
+    }
     await this.ensureStudentTables();
   }
 
@@ -48,64 +58,88 @@ export class StudentsService implements OnModuleInit {
   }
 
   private async ensureStudentTables() {
-    if (!this.prisma?.$executeRawUnsafe) return;
-    try {
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_student_leaves (
-          id VARCHAR(64) PRIMARY KEY,
-          tenant_id VARCHAR(64) NOT NULL,
-          student_id VARCHAR(64) NOT NULL,
-          applied_by VARCHAR(64) NOT NULL,
-          from_date VARCHAR(20) NOT NULL,
-          to_date VARCHAR(20) NOT NULL,
-          reason TEXT NOT NULL,
-          status VARCHAR(50) NOT NULL DEFAULT 'PENDING',
-          decided_by VARCHAR(64),
-          decided_at TIMESTAMP(3),
-          decision_note TEXT,
-          created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE INDEX IF NOT EXISTS idx_saas_student_leaves_tenant_student ON saas_student_leaves(tenant_id, student_id);
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_student_enrollments (
-          id VARCHAR(64) PRIMARY KEY,
-          tenant_id VARCHAR(64) NOT NULL,
-          student_id VARCHAR(64) NOT NULL,
-          session_id VARCHAR(64) NOT NULL,
-          session_name VARCHAR(100) NOT NULL,
-          class_id VARCHAR(64) NOT NULL,
-          class_name VARCHAR(100) NOT NULL,
-          section_id VARCHAR(64) NOT NULL,
-          section_name VARCHAR(50) NOT NULL,
-          roll_no VARCHAR(20),
-          status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
-          promoted_at TIMESTAMP(3),
-          created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE INDEX IF NOT EXISTS idx_saas_student_enrollments_tenant_student ON saas_student_enrollments(tenant_id, student_id);
-      `);
-      await this.prisma.$executeRawUnsafe(`
-        CREATE TABLE IF NOT EXISTS saas_student_files (
-          id VARCHAR(64) PRIMARY KEY,
-          tenant_id VARCHAR(64) NOT NULL,
-          student_id VARCHAR(64) NOT NULL,
-          type VARCHAR(50) NOT NULL,
-          name VARCHAR(255) NOT NULL,
-          url TEXT NOT NULL,
-          size INTEGER NOT NULL DEFAULT 0,
-          mime_type VARCHAR(100),
-          uploaded_by VARCHAR(64),
-          created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-      `);
-    } catch {
-      // Ignore in mocked/unreachable DB environments
-    }
+    if (this.tablesEnsured || !this.prisma?.$executeRawUnsafe) return;
+    if (this.tablesPromise) return this.tablesPromise;
+    this.tablesPromise = (async () => {
+      try {
+        if (typeof this.prisma.$queryRawUnsafe === 'function') {
+          const check = await this.prisma.$queryRawUnsafe<Array<{ ready?: boolean }>>(
+            `SELECT (
+              to_regclass('public.saas_student_leaves') IS NOT NULL AND
+              to_regclass('public.saas_student_enrollments') IS NOT NULL AND
+              to_regclass('public.saas_student_files') IS NOT NULL
+            ) AS ready`,
+          ).catch(() => []);
+          if (Array.isArray(check) && check[0]?.ready === true) {
+            this.tablesEnsured = true;
+            return;
+          }
+        }
+        await Promise.all([
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_student_leaves (
+              id VARCHAR(64) PRIMARY KEY,
+              tenant_id VARCHAR(64) NOT NULL,
+              student_id VARCHAR(64) NOT NULL,
+              applied_by VARCHAR(64) NOT NULL,
+              from_date VARCHAR(20) NOT NULL,
+              to_date VARCHAR(20) NOT NULL,
+              reason TEXT NOT NULL,
+              status VARCHAR(50) NOT NULL DEFAULT 'PENDING',
+              decided_by VARCHAR(64),
+              decided_at TIMESTAMP(3),
+              decision_note TEXT,
+              created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_student_enrollments (
+              id VARCHAR(64) PRIMARY KEY,
+              tenant_id VARCHAR(64) NOT NULL,
+              student_id VARCHAR(64) NOT NULL,
+              session_id VARCHAR(64) NOT NULL,
+              session_name VARCHAR(100) NOT NULL,
+              class_id VARCHAR(64) NOT NULL,
+              class_name VARCHAR(100) NOT NULL,
+              section_id VARCHAR(64) NOT NULL,
+              section_name VARCHAR(50) NOT NULL,
+              roll_no VARCHAR(20),
+              status VARCHAR(50) NOT NULL DEFAULT 'ACTIVE',
+              promoted_at TIMESTAMP(3),
+              created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE TABLE IF NOT EXISTS saas_student_files (
+              id VARCHAR(64) PRIMARY KEY,
+              tenant_id VARCHAR(64) NOT NULL,
+              student_id VARCHAR(64) NOT NULL,
+              type VARCHAR(50) NOT NULL,
+              name VARCHAR(255) NOT NULL,
+              url TEXT NOT NULL,
+              size INTEGER NOT NULL DEFAULT 0,
+              mime_type VARCHAR(100),
+              uploaded_by VARCHAR(64),
+              created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+          `),
+        ]);
+        await Promise.all([
+          this.prisma.$executeRawUnsafe(`
+            CREATE INDEX IF NOT EXISTS idx_saas_student_leaves_tenant_student ON saas_student_leaves(tenant_id, student_id);
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE INDEX IF NOT EXISTS idx_saas_student_enrollments_tenant_student ON saas_student_enrollments(tenant_id, student_id);
+          `),
+        ]);
+        this.tablesEnsured = true;
+      } catch {
+        // Ignore in mocked/unreachable DB environments
+      } finally {
+        this.tablesPromise = null;
+      }
+    })();
+    return this.tablesPromise;
   }
 
   private formatStudent(s: any) {
@@ -386,93 +420,73 @@ export class StudentsService implements OnModuleInit {
     opts: {
       studentId: string;
       studentName: string;
+      admissionNo?: string;
       email: string;
       name: string;
       phone?: string;
       rolePreference: 'PARENT' | 'STUDENT';
       schoolName?: string;
+      schoolSlug?: string;
     },
   ) {
-    try {
-      const cleanEmail = opts.email.trim().toLowerCase();
-      if (!cleanEmail || !cleanEmail.includes('@')) return null;
+    return provisionPortalUserAccount(
+      {
+        prisma: this.prisma,
+        idGen: this.idGen,
+        mailService: this.mailService,
+        logger: this.logger,
+      },
+      {
+        tenantId,
+        studentId: opts.studentId,
+        studentName: opts.studentName,
+        admissionNo: opts.admissionNo,
+        email: opts.email,
+        name: opts.name,
+        phone: opts.phone,
+        rolePreference: opts.rolePreference,
+        schoolName: opts.schoolName,
+        schoolSlug: opts.schoolSlug,
+      },
+    );
+  }
 
-      const existingUser = await this.prisma.user?.findFirst({
-        where: { email: cleanEmail, tenantId },
-      });
-
-      if (existingUser) {
-        const existingLinked = Array.isArray(existingUser.linkedStudentIds)
-          ? (existingUser.linkedStudentIds as string[])
-          : [];
-        if (!existingLinked.includes(opts.studentId)) {
-          await this.prisma.user.update({
-            where: { id: existingUser.id },
-            data: { linkedStudentIds: [...existingLinked, opts.studentId] },
-          });
-        }
-        return { userId: existingUser.id, created: false };
+  private resolveGuardianLoginCandidates(guardians: any[], extendedProfile?: Record<string, any> | null) {
+    const ext = extendedProfile && typeof extendedProfile === 'object' ? extendedProfile : {};
+    const normalized = (Array.isArray(guardians) ? guardians : []).map((g) => {
+      if (!g || typeof g !== 'object') return g;
+      const rel = String(g.relation || '').toUpperCase();
+      let email = typeof g.email === 'string' ? g.email.trim() : '';
+      if (!email && rel === 'FATHER' && typeof ext.father?.email === 'string') {
+        email = ext.father.email.trim();
+      } else if (!email && rel === 'MOTHER' && typeof ext.mother?.email === 'string') {
+        email = ext.mother.email.trim();
       }
+      return { ...g, email };
+    });
 
-      const roleCandidates =
-        opts.rolePreference === 'PARENT'
-          ? ['PARENT', 'GUARDIAN', 'USER']
-          : ['STUDENT', 'USER'];
-      let matchedRole: { id: string; key: string; name: string } | null = null;
-      for (const rk of roleCandidates) {
-        matchedRole = await this.prisma.tenantRole?.findFirst({
-          where: { key: rk, OR: [{ tenantId }, { tenantId: null }] },
-          select: { id: true, key: true, name: true },
-        }) ?? null;
-        if (matchedRole) break;
+    const hasAnyEmail = normalized.some((g) => g?.email && String(g.email).includes('@'));
+    if (!hasAnyEmail) {
+      if (typeof ext.father?.email === 'string' && ext.father.email.includes('@')) {
+        normalized.push({
+          name: ext.father.name || 'Father / Guardian',
+          relation: 'FATHER',
+          phone: ext.father.phone || '',
+          email: ext.father.email.trim(),
+          isPrimary: true,
+        });
       }
-      if (!matchedRole) {
-        matchedRole = await this.prisma.tenantRole?.findFirst({
-          where: { OR: [{ tenantId }, { tenantId: null }] },
-          select: { id: true, key: true, name: true },
-        }) ?? null;
+      if (typeof ext.mother?.email === 'string' && ext.mother.email.includes('@')) {
+        normalized.push({
+          name: ext.mother.name || 'Mother / Guardian',
+          relation: 'MOTHER',
+          phone: ext.mother.phone || '',
+          email: ext.mother.email.trim(),
+          isPrimary: normalized.length === 0,
+        });
       }
-      if (!matchedRole) return null;
-
-      const tempPassword = `Edu${crypto.randomBytes(4).toString('hex')}!`;
-      const passwordHash = await argon2.hash(tempPassword, { type: argon2.argon2id });
-      const userId = await this.idGen.nextId('USR', tenantId);
-
-      await this.prisma.user.create({
-        data: {
-          id: userId,
-          tenantId,
-          name: opts.name,
-          email: cleanEmail,
-          phone: opts.phone || null,
-          passwordHash,
-          roleId: matchedRole.id,
-          roleKey: matchedRole.key,
-          roleName: matchedRole.name,
-          status: 'ACTIVE',
-          mustChangePassword: true,
-          linkedStudentIds: [opts.studentId],
-        },
-      });
-
-      if (this.mailService) {
-        await this.mailService
-          .sendNotificationEmail({
-            tenantId,
-            to: cleanEmail,
-            schoolName: opts.schoolName,
-            badgeText: `${opts.rolePreference === 'PARENT' ? 'Parent' : 'Student'} Portal Access`,
-            subject: `Portal Login Created — ${opts.studentName}`,
-            heading: `Your ${opts.schoolName || 'School'} Portal Account`,
-            body: `Hello ${opts.name},\n\nA portal account has been created for ${opts.studentName}.\n\nLogin Email: ${cleanEmail}\nTemporary Password: ${tempPassword}\n\nPlease sign in and change your password on first login.`,
-          })
-          .catch(() => {});
-      }
-
-      return { userId, created: true };
-    } catch {
-      return null;
     }
+    return normalized;
   }
 
   private async resolveAssignedStudentScopes(
@@ -747,25 +761,41 @@ export class StudentsService implements OnModuleInit {
       assignedFeeTotal = await this.autoAssignClassFeeLines(tenantId, studentId, dto.classId);
     }
 
-    const tenant = await (this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { name: true } }) ??
+    const tenant = await (this.prisma.tenant?.findFirst({ where: { id: tenantId }, select: { name: true, slug: true } }) ??
       Promise.resolve(null));
 
-    // 5. Optional Parent / Student portal account provisioning
-    const guardians = Array.isArray(student.guardians) ? (student.guardians as any[]) : [];
+    // 5. Parent / Student portal account provisioning (defaults ON when valid email is present unless explicitly disabled)
+    const guardians = this.resolveGuardianLoginCandidates(
+      Array.isArray(student.guardians) ? (student.guardians as any[]) : [],
+      dto.extendedProfile as any,
+    );
     const loginPromises: Promise<any>[] = [];
+    const seenPortalEmails = new Set<string>();
     for (const g of guardians) {
-      if ((dto.createGuardianLogin || g?.createLogin) && g?.email && String(g.email).includes('@')) {
-        loginPromises.push(
-          this.provisionPortalAccount(tenantId, {
-            studentId,
-            studentName: fullName,
-            email: g.email,
-            name: g.name || 'Parent / Guardian',
-            phone: g.phone,
-            rolePreference: 'PARENT',
-            schoolName: tenant?.name,
-          }),
-        );
+      const hasValidEmail = Boolean(g?.email && String(g.email).includes('@'));
+      const shouldCreateGuardian =
+        hasValidEmail &&
+        (g?.createLogin === true ||
+          dto.createGuardianLogin === true ||
+          (dto.createGuardianLogin !== false && g?.createLogin !== false));
+      if (shouldCreateGuardian) {
+        const cleanAddr = String(g.email).trim().toLowerCase();
+        if (!seenPortalEmails.has(cleanAddr)) {
+          seenPortalEmails.add(cleanAddr);
+          loginPromises.push(
+            this.provisionPortalAccount(tenantId, {
+              studentId,
+              studentName: fullName,
+              admissionNo,
+              email: cleanAddr,
+              name: g.name || 'Parent / Guardian',
+              phone: g.phone,
+              rolePreference: 'PARENT',
+              schoolName: tenant?.name,
+              schoolSlug: tenant?.slug,
+            }),
+          );
+        }
       }
     }
     if (dto.createStudentLogin && cleanEmail) {
@@ -773,20 +803,30 @@ export class StudentsService implements OnModuleInit {
         this.provisionPortalAccount(tenantId, {
           studentId,
           studentName: fullName,
+          admissionNo,
           email: cleanEmail,
           name: fullName,
           rolePreference: 'STUDENT',
           schoolName: tenant?.name,
+          schoolSlug: tenant?.slug,
         }),
       );
     }
-    if (loginPromises.length > 0) {
-      await Promise.allSettled(loginPromises);
+    const provisionedResults = loginPromises.length > 0 ? await Promise.allSettled(loginPromises) : [];
+    const portalEmailedSet = new Set<string>();
+    for (const r of provisionedResults) {
+      if (r.status === 'fulfilled' && r.value?.email && r.value?.emailSent) {
+        portalEmailedSet.add(String(r.value.email).toLowerCase());
+      }
     }
 
     if (this.mailService) {
       const emails = Array.from(
-        new Set(guardians.map((g) => g?.email).filter((e) => typeof e === 'string' && e.includes('@'))),
+        new Set(
+          guardians
+            .map((g) => (g?.email ? String(g.email).trim().toLowerCase() : ''))
+            .filter((e) => e.includes('@') && !portalEmailedSet.has(e)),
+        ),
       );
       if (emails.length > 0) {
         await Promise.allSettled(
@@ -1077,6 +1117,62 @@ export class StudentsService implements OnModuleInit {
         rollNo: updated.rollNo,
         status: updated.status,
       });
+    }
+
+    if (
+      dto.createGuardianLogin === true ||
+      dto.createStudentLogin === true ||
+      (Array.isArray(dto.guardians) && dto.guardians.some((g: any) => g?.createLogin === true))
+    ) {
+      const tenant = await (this.prisma.tenant?.findFirst({
+        where: { id: tenantId },
+        select: { name: true, slug: true },
+      }) ?? Promise.resolve(null));
+      const guardians = this.resolveGuardianLoginCandidates(
+        Array.isArray(updated.guardians) ? (updated.guardians as any[]) : [],
+        updated.extendedProfile as any,
+      );
+      const loginPromises: Promise<any>[] = [];
+      const seenPortalEmails = new Set<string>();
+      for (const g of guardians) {
+        const hasValidEmail = Boolean(g?.email && String(g.email).includes('@'));
+        if (hasValidEmail && (g?.createLogin === true || (dto.createGuardianLogin === true && g?.createLogin !== false))) {
+          const cleanAddr = String(g.email).trim().toLowerCase();
+          if (!seenPortalEmails.has(cleanAddr)) {
+            seenPortalEmails.add(cleanAddr);
+            loginPromises.push(
+              this.provisionPortalAccount(tenantId, {
+                studentId,
+                studentName: updated.fullName,
+                admissionNo: updated.admissionNo,
+                email: cleanAddr,
+                name: g.name || 'Parent / Guardian',
+                phone: g.phone,
+                rolePreference: 'PARENT',
+                schoolName: tenant?.name,
+                schoolSlug: tenant?.slug,
+              }),
+            );
+          }
+        }
+      }
+      if (dto.createStudentLogin && updated.email) {
+        loginPromises.push(
+          this.provisionPortalAccount(tenantId, {
+            studentId,
+            studentName: updated.fullName,
+            admissionNo: updated.admissionNo,
+            email: updated.email,
+            name: updated.fullName,
+            rolePreference: 'STUDENT',
+            schoolName: tenant?.name,
+            schoolSlug: tenant?.slug,
+          }),
+        );
+      }
+      if (loginPromises.length > 0) {
+        await Promise.allSettled(loginPromises);
+      }
     }
 
     return this.formatStudent(updated);
@@ -1533,6 +1629,15 @@ export class StudentsService implements OnModuleInit {
         decisionNote: dto.decisionNote || null,
       },
     });
+
+    await syncStudentLeaveApproval(
+      this.prisma,
+      safeTenantId,
+      existing,
+      dto.status,
+      decidedBy,
+      dto.decisionNote || null,
+    );
 
     const [student, resolvedParentIds] = await Promise.all([
       this.prisma.saasStudent?.findFirst
@@ -2003,6 +2108,24 @@ export class StudentsService implements OnModuleInit {
       tenantId,
       enquiryId,
     );
+
+    if (enq.email && String(enq.email).includes('@')) {
+      const tenant = await (this.prisma.tenant?.findFirst({
+        where: { id: tenantId },
+        select: { name: true, slug: true },
+      }) ?? Promise.resolve(null));
+      await this.provisionPortalAccount(tenantId, {
+        studentId,
+        studentName: enq.studentName,
+        admissionNo,
+        email: String(enq.email).trim(),
+        name: enq.parentName || 'Parent / Guardian',
+        phone: enq.phone,
+        rolePreference: 'PARENT',
+        schoolName: tenant?.name,
+        schoolSlug: tenant?.slug,
+      });
+    }
 
     return {
       enquiryId,

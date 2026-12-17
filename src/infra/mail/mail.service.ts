@@ -1,3 +1,4 @@
+import '../../config/env.config';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import nodemailer, { Transporter } from 'nodemailer';
 import { PrismaService } from '../db/prisma.service';
@@ -31,10 +32,14 @@ export class MailService {
 
     if (host && user && pass) {
       try {
+        const secureFlag =
+          process.env.SMTP_SECURE !== undefined
+            ? String(process.env.SMTP_SECURE).trim().toLowerCase() === 'true'
+            : port === 465;
         this.envTransporter = nodemailer.createTransport({
           host,
           port,
-          secure: port === 465,
+          secure: secureFlag,
           auth: { user, pass },
         });
         this.envConfigured = true;
@@ -464,18 +469,28 @@ Need help getting started? Reply to this email or contact ${supportEmail}.
     loginUrl: string;
     platformName?: string;
     tenantId?: string;
+    mobileNo?: string | null;
+    schoolCode?: string;
   }): Promise<boolean> {
     const platformName = options.platformName || 'EduTrio School ERP';
     const roleIdLabel = options.roleIdLabel || 'Employee ID';
     const subject = `Your ${options.roleName} Portal Account is Ready - ${options.schoolName}`;
+    const mobileLineText = options.mobileNo ? `\n• Login Mobile Number: ${options.mobileNo}` : '';
+    const schoolCodeLineText = options.schoolCode ? `\n• School Code: ${options.schoolCode}` : '';
+    const mobileLineHtml = options.mobileNo
+      ? `<p style="margin: 0 0 8px 0; font-size: 13px; color: #3730a3;"><strong>Login Mobile Number:</strong> ${this.escapeHtml(options.mobileNo)}</p>`
+      : '';
+    const schoolCodeLineHtml = options.schoolCode
+      ? `<p style="margin: 0 0 8px 0; font-size: 13px; color: #3730a3;"><strong>School Code:</strong> ${this.escapeHtml(options.schoolCode)}</p>`
+      : '';
 
     const textContent = `Hi ${options.userName},
 
 ${options.schoolName} has onboarded you as a ${options.roleName} on ${platformName}. Use the credentials below to activate your account and access your classes, schedules, and updates.
 
 Account Credentials:
-• ${roleIdLabel}: ${options.userId}
-• Login Email / Username: ${options.toEmail}
+• ${roleIdLabel}: ${options.userId}${schoolCodeLineText}
+• Login Email / Username: ${options.toEmail}${mobileLineText}
 • Temporary Password: ${options.tempPassword}
 
 *For security purposes, you must change this temporary password within 48 hours of your first login.
@@ -526,8 +541,10 @@ If you believe this was sent in error, please contact your school administrator.
                 <tr>
                   <td style="padding: 20px;">
                     <p style="margin: 0 0 8px 0; font-size: 13px; color: #3730a3;"><strong>${this.escapeHtml(roleIdLabel)}:</strong> ${this.escapeHtml(options.userId)}</p>
+                    ${schoolCodeLineHtml}
                     <p style="margin: 0 0 8px 0; font-size: 13px; color: #3730a3;"><strong>Login Email / Username:</strong> ${this.escapeHtml(options.toEmail)}</p>
-                    <p style="margin: 0; font-size: 13px; color: #3730a3;"><strong>Temporary Password:</strong> <code style="background-color: #ffffff; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 14px;">${this.escapeHtml(options.tempPassword)}</code></p>
+                    ${mobileLineHtml}
+                    <p style="margin: 0 0 8px 0; font-size: 13px; color: #3730a3;"><strong>Temporary Password:</strong> <code style="background-color: #ffffff; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 14px;">${this.escapeHtml(options.tempPassword)}</code></p>
                   </td>
                 </tr>
               </table>

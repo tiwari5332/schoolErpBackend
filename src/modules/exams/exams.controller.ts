@@ -213,8 +213,9 @@ export class ExamsController {
     @Param('studentId') studentId: string,
     @Query() query: unknown,
   ) {
+    await this.examsService.assertStudentAccess(user.tenantId, user, studentId);
     const queryDto = validate<ReportCardGetQueryDto>(ReportCardGetQuerySchema, query);
-    return this.examsService.getStudentReportCard(user.tenantId, studentId, queryDto);
+    return this.examsService.getStudentReportCard(user.tenantId, studentId, queryDto, user);
   }
 
   @Endpoint('REPORT_CARD_PDF_BULK')

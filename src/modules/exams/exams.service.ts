@@ -4,6 +4,7 @@ import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
+import { assertLinkedStudentAccess, assertTenantId } from '../../common/tenant-guard.util';
 import {
   ExamsListQueryDto,
   ExamCreateDto,
@@ -24,6 +25,14 @@ export class ExamsService {
     _clock: Clock,
     private readonly idGen: IdGenerator,
   ) {}
+
+  async assertStudentAccess(
+    tenantId: string,
+    actor: { userId?: string; roleKey?: string } | undefined,
+    studentId: string,
+  ) {
+    return assertLinkedStudentAccess(this.prisma, assertTenantId(tenantId), actor, studentId);
+  }
 
   private calculateGrade(percent: number): string {
     if (percent >= 91) return 'A1';
@@ -563,29 +572,44 @@ export class ExamsService {
     };
   }
 
-  async getStudentReportCard(tenantId: string, studentId: string, query: ReportCardGetQueryDto) {
+  async getStudentReportCard(
+    tenantId: string,
+    studentId: string,
+    query: ReportCardGetQueryDto,
+    actor?: { userId?: string; roleKey?: string },
+  ) {
+    const safeTenantId = assertTenantId(tenantId);
+    if (actor) {
+      await this.assertStudentAccess(safeTenantId, actor, studentId);
+    }
+
     const { examId } = query;
 
     const student = await this.prisma.saasStudent.findFirst({
-      where: { id: studentId, tenantId },
+      where: { id: studentId, tenantId: safeTenantId },
     });
     if (!student) {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
 
     const exam = await this.prisma.saasExam.findFirst({
-      where: { id: examId, tenantId },
+      where: { id: examId, tenantId: safeTenantId },
     });
     if (!exam) {
       throw new DomainError('NOT_FOUND', 'Exam not found');
     }
 
+    const actorRole = String(actor?.roleKey || '').toUpperCase();
+    if ((actorRole === 'PARENT' || actorRole === 'STUDENT') && exam.status !== 'PUBLISHED' && !exam.isPublished) {
+      throw new DomainError('FORBIDDEN', 'Report card is only accessible after exam results are published');
+    }
+
     const papers = await this.prisma.saasExamPaper.findMany({
-      where: { tenantId, examId, classId: student.classId },
+      where: { tenantId: safeTenantId, examId, classId: student.classId },
     });
 
     const marks = await this.prisma.saasExamMarks.findMany({
-      where: { tenantId, examId, studentId },
+      where: { tenantId: safeTenantId, examId, studentId },
     });
 
     const subjectRows: any[] = [];

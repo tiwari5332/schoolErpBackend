@@ -324,10 +324,28 @@ describe('Phase B8: Dashboard, Reports, Bulk, Settings & Portal Suite', () => {
         }),
       },
       saasStudentLeave: {
+        findMany: vi.fn(async ({ where }: any) => {
+          return mockStudentLeaves.filter(
+            (l) => l.tenantId === where.tenantId && l.studentId === where.studentId,
+          );
+        }),
+        findFirst: vi.fn(async ({ where }: any) => {
+          return mockStudentLeaves.find(
+            (l) => l.id === where.id && l.tenantId === where.tenantId && l.studentId === where.studentId,
+          );
+        }),
         create: vi.fn(async ({ data }: any) => {
           const l = { ...data, createdAt: new Date() };
           mockStudentLeaves.push(l);
           return l;
+        }),
+        update: vi.fn(async ({ where, data }: any) => {
+          const idx = mockStudentLeaves.findIndex((l) => l.id === where.id);
+          if (idx !== -1) {
+            mockStudentLeaves[idx] = { ...mockStudentLeaves[idx], ...data };
+            return mockStudentLeaves[idx];
+          }
+          return null;
         }),
       },
     };
@@ -736,6 +754,13 @@ describe('Phase B8: Dashboard, Reports, Bulk, Settings & Portal Suite', () => {
       expect(mockStudentLeaves[0].reason).toBe('Family wedding');
       expect(mockApprovals.length).toBe(1);
       expect(mockApprovals[0].type).toBe('STUDENT_LEAVE');
+
+      const leaves = await portalService.getLeaves(tenantId, 'stu_01');
+      expect(leaves.items[0].statusKey).toBe('PENDING');
+
+      const cancelled = await portalService.cancelLeave(tenantId, 'stu_01', leaveRes.id, 'usr_parent_01');
+      expect(cancelled.status).toBe('CANCELLED');
+      expect(mockApprovals[0].status).toBe('CANCELLED');
     });
   });
 });

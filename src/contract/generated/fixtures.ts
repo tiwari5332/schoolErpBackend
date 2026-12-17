@@ -2697,11 +2697,11 @@ export const CONTRACT_FIXTURES = {
     "request": {
       "body": {
         "studentId": "stu_01",
-        "recipientUserIds": [
+        "participantIds": [
           "usr_88"
         ],
         "subject": "Homework doubt",
-        "firstMessage": "Hello"
+        "initialMessage": "Hello"
       }
     },
     "response": {
@@ -2733,8 +2733,8 @@ export const CONTRACT_FIXTURES = {
   "THREAD_SEND": {
     "request": {
       "body": {
-        "text": "Please check the worksheet",
-        "attachmentFileIds": []
+        "content": "Please check the worksheet",
+        "attachments": []
       }
     },
     "response": {

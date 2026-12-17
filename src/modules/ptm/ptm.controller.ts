@@ -21,6 +21,8 @@ const RemarkNotifySchema = z.object({
 const PtmBookSchema = z.object({
   slotLabel: z.string().trim().min(1).max(120),
   teacherName: z.string().trim().max(120).optional(),
+  meetingMode: z.enum(['IN_PERSON', 'VIDEO']).optional().default('IN_PERSON'),
+  topicNote: z.string().trim().max(500).optional(),
 });
 
 @Controller()
@@ -72,5 +74,16 @@ export class PtmController {
     }
     await this.ptmService.assertStudentAccess(user.tenantId, user, studentId);
     return this.ptmService.bookChildPtm(user.tenantId, studentId, parsed.data);
+  }
+
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER', 'PARENT', 'STUDENT')
+  @Post('/portal/children/:studentId/ptm/cancel')
+  @HttpCode(HttpStatus.OK)
+  async cancelChildPtm(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+  ) {
+    await this.ptmService.assertStudentAccess(user.tenantId, user, studentId);
+    return this.ptmService.cancelChildPtm(user.tenantId, studentId);
   }
 }

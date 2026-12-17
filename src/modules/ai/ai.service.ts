@@ -44,10 +44,18 @@ export class AiService {
         tenant_id TEXT NOT NULL,
         student_id TEXT NOT NULL,
         synced BOOLEAN NOT NULL DEFAULT false,
+        completed_tasks JSONB NOT NULL DEFAULT '{}'::jsonb,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         PRIMARY KEY (tenant_id, student_id)
       )
     `);
+
+    await this.prisma
+      .$executeRawUnsafe(`
+        ALTER TABLE saas_student_study_plans
+          ADD COLUMN IF NOT EXISTS completed_tasks JSONB NOT NULL DEFAULT '{}'::jsonb
+      `)
+      .catch(() => {});
 
     this.tablesEnsured = true;
   }
@@ -310,41 +318,110 @@ export class AiService {
     };
   }
 
+  private parseCompletedTasks(raw: unknown): Record<string, boolean> {
+    if (!raw) return {};
+    let obj: unknown = raw;
+    if (typeof raw === 'string') {
+      try {
+        obj = JSON.parse(raw);
+      } catch {
+        return {};
+      }
+    }
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      return {};
+    }
+    const out: Record<string, boolean> = {};
+    for (const [key, val] of Object.entries(obj as Record<string, unknown>)) {
+      const cleanKey = String(key || '').trim();
+      if (cleanKey) {
+        out[cleanKey] = Boolean(val);
+      }
+    }
+    return out;
+  }
+
   async getChildAiAnalytics(tenantId: string, studentId: string) {
+    const safeTenantId = assertTenantId(tenantId);
     await this.ensureTables();
     const student = await this.prisma.saasStudent.findFirst({
-      where: { id: studentId, tenantId },
+      where: { id: studentId, tenantId: safeTenantId },
     });
     if (!student) {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
 
-    const [marks, papers, syncRows, hwRows, subRows, attRows] = await Promise.all([
-      this.prisma.saasExamMarks.findMany({ where: { tenantId, studentId }, orderBy: { createdAt: 'asc' } }),
-      this.prisma.saasExamPaper.findMany({ where: { tenantId, classId: student.classId } }),
-      this.prisma.$queryRawUnsafe<any[]>(
-        `SELECT synced FROM saas_student_study_plans WHERE tenant_id = $1 AND student_id = $2`,
-        tenantId,
-        studentId,
-      ).catch(() => []),
-      this.prisma.$queryRawUnsafe<any[]>(
-        `SELECT id FROM saas_homeworks WHERE tenant_id = $1 AND class_id = $2`,
-        tenantId,
-        student.classId,
-      ).catch(() => []),
-      this.prisma.$queryRawUnsafe<any[]>(
-        `SELECT homework_id FROM saas_homework_submissions WHERE tenant_id = $1 AND student_id = $2`,
-        tenantId,
-        studentId,
-      ).catch(() => []),
-      this.prisma.saasStudentAttendance.findMany({ where: { tenantId, studentId } }).catch(() => []),
+    const [marks, papers, exams, classmates, classMarks, syncRows, hwRows, subRows, attRows] = await Promise.all([
+      this.prisma.saasExamMarks.findMany({ where: { tenantId: safeTenantId, studentId }, orderBy: { createdAt: 'asc' } }),
+      this.prisma.saasExamPaper.findMany({ where: { tenantId: safeTenantId, classId: student.classId } }),
+      typeof this.prisma.saasExam?.findMany === 'function'
+        ? this.prisma.saasExam.findMany({ where: { tenantId: safeTenantId }, orderBy: { startDate: 'asc' } }).catch(() => [])
+        : Promise.resolve([]),
+      student.classId && typeof this.prisma.saasStudent?.findMany === 'function'
+        ? this.prisma.saasStudent
+            .findMany({
+              where: { tenantId: safeTenantId, classId: student.classId, status: 'ACTIVE' },
+              select: { id: true },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
+      student.classId && typeof this.prisma.saasExamMarks?.findMany === 'function'
+        ? this.prisma.saasExamMarks
+            .findMany({ where: { tenantId: safeTenantId, classId: student.classId } })
+            .catch(() => [])
+        : Promise.resolve([]),
+      typeof this.prisma.$queryRawUnsafe === 'function'
+        ? this.prisma
+            .$queryRawUnsafe<any[]>(
+              `SELECT synced, completed_tasks FROM saas_student_study_plans WHERE tenant_id = $1 AND student_id = $2`,
+              safeTenantId,
+              studentId,
+            )
+            .catch(() => [])
+        : Promise.resolve([]),
+      typeof this.prisma.$queryRawUnsafe === 'function'
+        ? this.prisma
+            .$queryRawUnsafe<any[]>(
+              `SELECT id FROM saas_homeworks WHERE tenant_id = $1 AND class_id = $2`,
+              safeTenantId,
+              student.classId,
+            )
+            .catch(() => [])
+        : Promise.resolve([]),
+      typeof this.prisma.$queryRawUnsafe === 'function'
+        ? this.prisma
+            .$queryRawUnsafe<any[]>(
+              `SELECT homework_id FROM saas_homework_submissions WHERE tenant_id = $1 AND student_id = $2`,
+              safeTenantId,
+              studentId,
+            )
+            .catch(() => [])
+        : Promise.resolve([]),
+      this.prisma.saasStudentAttendance.findMany({ where: { tenantId: safeTenantId, studentId } }).catch(() => []),
     ]);
 
-    const paperById = new Map(papers.map((p) => [p.id, p]));
-    const paperNameMap = new Map(papers.map((p) => [p.subjectId, p.subjectName]));
-    const subjectMap = new Map<string, number[]>();
+    const paperById = new Map((papers || []).map((p: any) => [p.id, p]));
+    const paperNameMap = new Map((papers || []).map((p: any) => [p.subjectId, p.subjectName]));
 
-    for (const m of marks) {
+    const hasExamCatalog = Array.isArray(exams) && exams.length > 0;
+    const publishedExams = hasExamCatalog
+      ? exams.filter((e: any) => e.isPublished || String(e.status || '').toUpperCase() === 'PUBLISHED')
+      : [];
+    const publishedExamIds = new Set(publishedExams.map((e: any) => String(e.id)));
+
+    const visibleMarks = hasExamCatalog
+      ? (marks || []).filter((m: any) => m.examId && publishedExamIds.has(String(m.examId)))
+      : (marks || []);
+
+    const subjectMap = new Map<string, number[]>();
+    const marksByExam = new Map<string, any[]>();
+
+    for (const m of visibleMarks) {
+      if (m.examId) {
+        const exArr = marksByExam.get(m.examId) || [];
+        exArr.push(m);
+        marksByExam.set(m.examId, exArr);
+      }
       if (m.isAbsent || m.marks === null) continue;
       const paper = m.paperId ? paperById.get(m.paperId) : undefined;
       const name = paper?.subjectName || paperNameMap.get(m.subjectId) || m.subjectId;
@@ -353,6 +430,54 @@ export class AiService {
       const arr = subjectMap.get(name) || [];
       arr.push(pct);
       subjectMap.set(name, arr);
+    }
+
+    const scoreTrend: Array<{ exam: string; avg: number }> = [];
+    for (const ex of publishedExams) {
+      const exMarks = (marksByExam.get(ex.id) || []).filter((m) => !m.isAbsent && m.marks !== null);
+      if (exMarks.length === 0) continue;
+      let sumObtained = 0;
+      let sumMax = 0;
+      for (const m of exMarks) {
+        const paper = m.paperId ? paperById.get(m.paperId) : undefined;
+        const maxM = paper?.maxMarks ? Number(paper.maxMarks) : 100;
+        sumObtained += Number(m.marks || 0);
+        sumMax += maxM > 0 ? maxM : 100;
+      }
+      if (sumMax > 0) {
+        scoreTrend.push({
+          exam: ex.name.length > 16 ? ex.name.slice(0, 16) : ex.name,
+          avg: Math.round((sumObtained / sumMax) * 100),
+        });
+      }
+    }
+
+    // Compute predictedRank across classmates' published exam marks
+    const visibleClassMarks = hasExamCatalog
+      ? (classMarks || []).filter((m: any) => m.examId && publishedExamIds.has(String(m.examId)))
+      : (classMarks || []);
+    const classStudentTotals = new Map<string, { obtained: number; max: number }>();
+    for (const m of visibleClassMarks) {
+      if (m.isAbsent || m.marks === null || !m.studentId) continue;
+      const paper = m.paperId ? paperById.get(m.paperId) : undefined;
+      const maxM = paper?.maxMarks ? Number(paper.maxMarks) : 100;
+      const cur = classStudentTotals.get(m.studentId) || { obtained: 0, max: 0 };
+      cur.obtained += Number(m.marks || 0);
+      cur.max += maxM > 0 ? maxM : 100;
+      classStudentTotals.set(m.studentId, cur);
+    }
+    const classStudentAvgs = new Map<string, number>();
+    for (const [sid, tot] of classStudentTotals.entries()) {
+      if (tot.max > 0) {
+        classStudentAvgs.set(sid, (tot.obtained / tot.max) * 100);
+      }
+    }
+    let predictedRank = '--';
+    if (classStudentAvgs.has(studentId) && classStudentAvgs.size > 1) {
+      const myAvg = classStudentAvgs.get(studentId)!;
+      const rank = Array.from(classStudentAvgs.values()).filter((avg) => avg > myAvg).length + 1;
+      const totalCohort = Math.max(classStudentAvgs.size, (classmates || []).length);
+      predictedRank = `${rank} / ${totalCohort}`;
     }
 
     const subjectComparison: Array<{ subject: string; prev: number; curr: number }> = [];
@@ -405,20 +530,32 @@ export class AiService {
       ? `${focusSubject.subject} (${focusSubject.curr}%)`
       : 'No focus areas flagged yet';
 
+    const completedTasks = this.parseCompletedTasks(syncRows?.[0]?.completed_tasks);
     const studyPlan = sortedByCurr
       .filter((s) => s.curr < 85)
       .slice(-3)
-      .map((s) => ({
-        day: 'Weekly Focus',
-        task: `Practice ${s.subject} concepts (current score: ${s.curr}%)`,
-        tag: s.subject,
-      }));
+      .map((s) => {
+        const slug = s.subject.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'focus';
+        const id = `task_${slug}`;
+        const taskText = `Practice ${s.subject} concepts (current score: ${s.curr}%)`;
+        return {
+          id,
+          day: 'Weekly Focus',
+          title: taskText,
+          task: taskText,
+          tag: s.subject,
+          duration: '25 min',
+          completed: Boolean(completedTasks[id]),
+        };
+      });
 
     return {
       studentId,
       learningIndex,
       delta,
       predictedGrade,
+      predictedRank,
+      attendanceRate: attPct,
       hwPunctuality,
       participation: attRows.length > 0 ? `${attPct}% Attendance` : 'No attendance recorded',
       strength,
@@ -427,12 +564,17 @@ export class AiService {
         ? `${presentDays} of ${attRows.length} marked days present (${attPct}%).`
         : 'Attendance has not been marked yet.',
       subjectComparison,
+      scoreTrend,
       studyPlan,
       studyPlanSynced: Boolean(syncRows?.[0]?.synced),
     };
   }
 
-  async syncStudyPlan(tenantId: string, studentId: string) {
+  async syncStudyPlan(
+    tenantId: string,
+    studentId: string,
+    dto?: { taskId?: string; completed?: boolean },
+  ) {
     const safeTenantId = assertTenantId(tenantId);
     await this.ensureTables();
     const student = await this.prisma.saasStudent.findFirst({
@@ -442,18 +584,43 @@ export class AiService {
     if (!student) {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
-    await this.prisma.$executeRawUnsafe(
-      `INSERT INTO saas_student_study_plans (tenant_id, student_id, synced, updated_at)
-       VALUES ($1, $2, true, NOW())
-       ON CONFLICT (tenant_id, student_id)
-       DO UPDATE SET synced = true, updated_at = NOW()`,
-      safeTenantId,
-      studentId,
-    );
+
+    const existingRows = typeof this.prisma.$queryRawUnsafe === 'function'
+      ? await this.prisma
+          .$queryRawUnsafe<any[]>(
+            `SELECT completed_tasks FROM saas_student_study_plans WHERE tenant_id = $1 AND student_id = $2`,
+            safeTenantId,
+            studentId,
+          )
+          .catch(() => [])
+      : [];
+    const nextCompletedTasks = this.parseCompletedTasks(existingRows?.[0]?.completed_tasks);
+    if (dto?.taskId) {
+      nextCompletedTasks[dto.taskId] =
+        dto.completed !== undefined ? dto.completed : !Boolean(nextCompletedTasks[dto.taskId]);
+    }
+
+    if (typeof this.prisma.$executeRawUnsafe === 'function') {
+      await this.prisma.$executeRawUnsafe(
+        `INSERT INTO saas_student_study_plans (tenant_id, student_id, synced, completed_tasks, updated_at)
+         VALUES ($1, $2, true, $3::jsonb, NOW())
+         ON CONFLICT (tenant_id, student_id)
+         DO UPDATE SET synced = true, completed_tasks = $3::jsonb, updated_at = NOW()`,
+        safeTenantId,
+        studentId,
+        JSON.stringify(nextCompletedTasks),
+      );
+    }
+
+    const analytics = await this.getChildAiAnalytics(safeTenantId, studentId);
     return {
       studentId,
       synced: true,
-      message: 'Study plan sync preference saved.',
+      tasks: analytics.studyPlan,
+      completedTasks: nextCompletedTasks,
+      message: dto?.taskId
+        ? 'Study plan task status updated.'
+        : 'Study plan sync preference saved.',
     };
   }
 }

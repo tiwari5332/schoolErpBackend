@@ -3,6 +3,18 @@ import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { DomainError } from '../../common/domain.error';
 import { assertLinkedStudentAccess, assertTenantId } from '../../common/tenant-guard.util';
+import {
+  dispatchInAppNotifications,
+  resolveStaffUserIds,
+  resolveTargetUserIds,
+} from '../../common/notification.util';
+
+const DEFAULT_PTM_SLOTS = [
+  { id: 'slot_1000', label: '10:00 AM – 10:15 AM', time: '10:00 AM – 10:15 AM' },
+  { id: 'slot_1030', label: '10:30 AM – 10:45 AM', time: '10:30 AM – 10:45 AM' },
+  { id: 'slot_1100', label: '11:00 AM – 11:15 AM', time: '11:00 AM – 11:15 AM' },
+  { id: 'slot_1130', label: '11:30 AM – 11:45 AM', time: '11:30 AM – 11:45 AM' },
+];
 
 @Injectable()
 export class PtmService {
@@ -48,27 +60,71 @@ export class PtmService {
         teacher_name TEXT NOT NULL,
         slot_label TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'Booked',
+        meeting_mode TEXT NOT NULL DEFAULT 'IN_PERSON',
+        topic_note TEXT,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         UNIQUE (tenant_id, student_id)
       )
     `);
 
+    await this.prisma
+      .$executeRawUnsafe(`
+        ALTER TABLE saas_ptm_slots
+          ADD COLUMN IF NOT EXISTS meeting_mode TEXT NOT NULL DEFAULT 'IN_PERSON'
+      `)
+      .catch(() => {});
+
+    await this.prisma
+      .$executeRawUnsafe(`
+        ALTER TABLE saas_ptm_slots
+          ADD COLUMN IF NOT EXISTS topic_note TEXT
+      `)
+      .catch(() => {});
+
     this.tablesEnsured = true;
   }
 
-  private async resolveClassTeacherName(tenantId: string, sectionId: string, fallbackCustom?: any): Promise<string> {
-    if (sectionId) {
-      const section = await this.prisma.classSection.findFirst({
-        where: { id: sectionId, tenantId },
-      }).catch(() => null);
-      if (section?.classTeacherId) {
-        const teacher = await this.prisma.saasStaff.findFirst({
-          where: { id: section.classTeacherId, tenantId },
-        }).catch(() => null);
-        if (teacher?.fullName) return teacher.fullName;
+  private async resolveClassTeacher(
+    tenantId: string,
+    sectionId?: string | null,
+    fallbackCustom?: any,
+    preferredTeacherName?: string | null,
+  ): Promise<{ staffId: string | null; staff: any; name: string }> {
+    const safeTenantId = assertTenantId(tenantId);
+    let staff: any = null;
+    if (sectionId && typeof this.prisma.classSection?.findFirst === 'function') {
+      const section = await this.prisma.classSection
+        .findFirst({ where: { id: sectionId, tenantId: safeTenantId } })
+        .catch(() => null);
+      if (section?.classTeacherId && typeof this.prisma.saasStaff?.findFirst === 'function') {
+        staff = await this.prisma.saasStaff
+          .findFirst({ where: { id: section.classTeacherId, tenantId: safeTenantId } })
+          .catch(() => null);
       }
     }
-    return String(fallbackCustom?.classTeacher || '');
+
+    const nameFromStaff = staff?.fullName ? String(staff.fullName) : '';
+    const fallbackName = String(fallbackCustom?.classTeacher || '');
+    const resolvedName = preferredTeacherName?.trim() || nameFromStaff || fallbackName;
+
+    if (
+      preferredTeacherName?.trim() &&
+      preferredTeacherName.trim().toLowerCase() !== nameFromStaff.toLowerCase() &&
+      typeof this.prisma.saasStaff?.findFirst === 'function'
+    ) {
+      const byName = await this.prisma.saasStaff
+        .findFirst({ where: { tenantId: safeTenantId, fullName: preferredTeacherName.trim() } })
+        .catch(() => null);
+      if (byName) {
+        staff = byName;
+      }
+    }
+
+    return {
+      staffId: staff?.id ? String(staff.id) : null,
+      staff,
+      name: resolvedName,
+    };
   }
 
   async getTeacherRemarks(tenantId: string) {
@@ -153,26 +209,18 @@ export class PtmService {
     );
 
     if (body.notifyParent !== false) {
-      const users = await this.prisma.user.findMany({
-        where: { tenantId: assertTenantId(tenantId), roleKey: 'PARENT' },
-        select: { id: true, linkedStudentIds: true },
+      const parentUserIds = await resolveTargetUserIds(this.prisma, assertTenantId(tenantId), {
+        targetAudience: 'PARENTS',
+        studentIds: [student.id],
       }).catch(() => []);
-      for (const u of users) {
-        const linked = Array.isArray(u.linkedStudentIds) ? u.linkedStudentIds.map(String) : [];
-        if (linked.includes(student.id)) {
-          const notifId = await this.idGen.nextId('NTF', tenantId);
-          await this.prisma.saasNotification.create({
-            data: {
-              id: notifId,
-              tenantId,
-              userId: u.id,
-              title: `Teacher Remark for ${student.fullName}`,
-              body: remark,
-              type: 'REMARK',
-              isRead: false,
-            },
-          }).catch(() => {});
-        }
+      if (parentUserIds.length > 0) {
+        await dispatchInAppNotifications(this.prisma, this.idGen, assertTenantId(tenantId), {
+          userIds: parentUserIds,
+          title: `Teacher Remark for ${student.fullName}`,
+          body: remark,
+          type: 'REMARK',
+          link: '/ptm',
+        }).catch(() => {});
       }
     }
 
@@ -184,71 +232,262 @@ export class PtmService {
     };
   }
 
+  private isConflictingSlotRow(
+    row: any,
+    sectionStudentIds: Set<string>,
+    teacherName: string,
+  ): boolean {
+    if (!row || String(row.status || '').toUpperCase() === 'CANCELLED') {
+      return false;
+    }
+    if (sectionStudentIds.has(String(row.student_id || ''))) {
+      return true;
+    }
+    const cleanTeacher = teacherName.trim().toLowerCase();
+    const rowTeacher = String(row.teacher_name || '').trim().toLowerCase();
+    return Boolean(cleanTeacher && rowTeacher && rowTeacher === cleanTeacher);
+  }
+
   async getChildPtm(tenantId: string, studentId: string) {
+    const safeTenantId = assertTenantId(tenantId);
     await this.ensureTables();
     const student = await this.prisma.saasStudent.findFirst({
-      where: { id: studentId, tenantId },
+      where: { id: studentId, tenantId: safeTenantId },
     });
     if (!student) {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
 
-    const custom = (student as any).extendedProfile && typeof (student as any).extendedProfile === 'object'
-      ? (student as any).extendedProfile
-      : {};
-    const classTeacher = await this.resolveClassTeacherName(tenantId, student.sectionId, custom);
+    const custom =
+      (student as any).extendedProfile && typeof (student as any).extendedProfile === 'object'
+        ? (student as any).extendedProfile
+        : {};
 
-    const rows = await this.prisma.$queryRawUnsafe<any[]>(
-      `SELECT * FROM saas_ptm_slots WHERE tenant_id = $1 AND student_id = $2`,
-      tenantId,
-      studentId,
-    ).catch(() => []);
+    const [classTeacher, classmates, allSlots] = await Promise.all([
+      this.resolveClassTeacher(safeTenantId, student.sectionId, custom),
+      student.sectionId && typeof this.prisma.saasStudent?.findMany === 'function'
+        ? this.prisma.saasStudent
+            .findMany({
+              where: { tenantId: safeTenantId, sectionId: student.sectionId, status: 'ACTIVE' },
+              select: { id: true },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
+      typeof this.prisma.$queryRawUnsafe === 'function'
+        ? this.prisma
+            .$queryRawUnsafe<any[]>(
+              `SELECT * FROM saas_ptm_slots WHERE tenant_id = $1`,
+              safeTenantId,
+            )
+            .catch(() => [])
+        : Promise.resolve([]),
+    ]);
 
-    const slot = rows?.[0];
+    const sectionStudentIds = new Set<string>(
+      (classmates || []).map((c: any) => String(c.id || '')).filter(Boolean),
+    );
+    sectionStudentIds.add(studentId);
+
+    const mySlot = (allSlots || []).find((r: any) => String(r.student_id || '') === studentId);
+    const effectiveTeacherName = String(mySlot?.teacher_name || classTeacher.name || '');
+
+    const bookedByLabel = new Map<string, any>();
+    for (const row of allSlots || []) {
+      if (!this.isConflictingSlotRow(row, sectionStudentIds, effectiveTeacherName)) continue;
+      const lbl = String(row.slot_label || '').trim();
+      if (!lbl) continue;
+      if (!bookedByLabel.has(lbl) || String(row.student_id) === studentId) {
+        bookedByLabel.set(lbl, row);
+      }
+    }
+
+    const availableSlots = DEFAULT_PTM_SLOTS.map((s) => {
+      const occupant = bookedByLabel.get(s.label);
+      const bookedBySelf = Boolean(occupant && String(occupant.student_id) === studentId);
+      const booked = Boolean(occupant);
+      return {
+        id: s.id,
+        label: s.label,
+        time: s.time,
+        teacherName: effectiveTeacherName,
+        booked,
+        bookedBySelf,
+      };
+    });
+
     return {
-      bookedSlot: slot?.slot_label || '',
-      teacherName: slot?.teacher_name || classTeacher,
-      status: slot?.status || 'Not Booked',
-      availableSlots: [
-        '10:00 AM – 10:15 AM',
-        '10:30 AM – 10:45 AM',
-        '11:00 AM – 11:15 AM',
-        '11:30 AM – 11:45 AM',
-      ],
+      bookedSlot: mySlot?.slot_label || '',
+      teacherName: effectiveTeacherName,
+      status: mySlot?.status || 'Not Booked',
+      meetingMode: mySlot?.meeting_mode || 'IN_PERSON',
+      topicNote: mySlot?.topic_note || '',
+      availableSlots,
     };
   }
 
   async bookChildPtm(
     tenantId: string,
     studentId: string,
-    body: { slotLabel: string; teacherName?: string },
+    body: { slotLabel: string; teacherName?: string; meetingMode?: 'IN_PERSON' | 'VIDEO'; topicNote?: string },
   ) {
+    const safeTenantId = assertTenantId(tenantId);
     await this.ensureTables();
     const student = await this.prisma.saasStudent.findFirst({
-      where: { id: studentId, tenantId },
+      where: { id: studentId, tenantId: safeTenantId },
     });
     if (!student) {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
 
-    const custom = (student as any).extendedProfile && typeof (student as any).extendedProfile === 'object'
-      ? (student as any).extendedProfile
-      : {};
-    const teacherName = body.teacherName?.trim() || await this.resolveClassTeacherName(tenantId, student.sectionId, custom);
+    const custom =
+      (student as any).extendedProfile && typeof (student as any).extendedProfile === 'object'
+        ? (student as any).extendedProfile
+        : {};
+    const teacherInfo = await this.resolveClassTeacher(
+      safeTenantId,
+      student.sectionId,
+      custom,
+      body.teacherName,
+    );
+    const teacherName = teacherInfo.name;
+    const meetingMode = body.meetingMode || 'IN_PERSON';
+    const topicNote = body.topicNote?.trim() || null;
 
-    const id = await this.idGen.nextId('PTM', tenantId);
+    const [classmates, allSlots] = await Promise.all([
+      student.sectionId && typeof this.prisma.saasStudent?.findMany === 'function'
+        ? this.prisma.saasStudent
+            .findMany({
+              where: { tenantId: safeTenantId, sectionId: student.sectionId, status: 'ACTIVE' },
+              select: { id: true },
+            })
+            .catch(() => [])
+        : Promise.resolve([]),
+      typeof this.prisma.$queryRawUnsafe === 'function'
+        ? this.prisma
+            .$queryRawUnsafe<any[]>(
+              `SELECT * FROM saas_ptm_slots WHERE tenant_id = $1`,
+              safeTenantId,
+            )
+            .catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const sectionStudentIds = new Set<string>(
+      (classmates || []).map((c: any) => String(c.id || '')).filter(Boolean),
+    );
+    sectionStudentIds.add(studentId);
+
+    const conflict = (allSlots || []).find(
+      (row: any) =>
+        String(row.student_id || '') !== studentId &&
+        String(row.slot_label || '').trim() === body.slotLabel.trim() &&
+        this.isConflictingSlotRow(row, sectionStudentIds, teacherName),
+    );
+    if (conflict) {
+      throw new DomainError(
+        'CONFLICT',
+        `PTM slot "${body.slotLabel}" is already booked by another parent`,
+      );
+    }
+
+    const id = await this.idGen.nextId('PTM', safeTenantId);
     await this.prisma.$executeRawUnsafe(
-      `INSERT INTO saas_ptm_slots (id, tenant_id, student_id, teacher_name, slot_label, status, updated_at)
-       VALUES ($1, $2, $3, $4, $5, 'Booked', NOW())
+      `INSERT INTO saas_ptm_slots (id, tenant_id, student_id, teacher_name, slot_label, status, meeting_mode, topic_note, updated_at)
+       VALUES ($1, $2, $3, $4, $5, 'Booked', $6, $7, NOW())
        ON CONFLICT (tenant_id, student_id)
-       DO UPDATE SET slot_label = $5, teacher_name = $4, status = 'Booked', updated_at = NOW()`,
+       DO UPDATE SET slot_label = $5, teacher_name = $4, status = 'Booked', meeting_mode = $6, topic_note = $7, updated_at = NOW()`,
       id,
-      tenantId,
+      safeTenantId,
       studentId,
       teacherName,
       body.slotLabel,
+      meetingMode,
+      topicNote,
     );
 
-    return this.getChildPtm(tenantId, studentId);
+    if (teacherInfo.staffId) {
+      const teacherUserIds = await resolveStaffUserIds(
+        this.prisma,
+        safeTenantId,
+        teacherInfo.staffId,
+        teacherInfo.staff,
+      ).catch(() => []);
+      if (teacherUserIds.length > 0) {
+        const modeLabel = meetingMode === 'VIDEO' ? 'Video Call' : 'In Person';
+        const noteSuffix = topicNote ? ` — Topic: ${topicNote}` : '';
+        await dispatchInAppNotifications(this.prisma, this.idGen, safeTenantId, {
+          userIds: teacherUserIds,
+          title: `PTM Slot Booked: ${student.fullName}`,
+          body: `Parent of ${student.fullName} (${student.className}${student.sectionName ? `-${student.sectionName}` : ''}) booked ${body.slotLabel} (${modeLabel})${noteSuffix}.`,
+          type: 'PTM',
+          link: '/ptm',
+        }).catch(() => {});
+      }
+    }
+
+    return this.getChildPtm(safeTenantId, studentId);
+  }
+
+  async cancelChildPtm(tenantId: string, studentId: string) {
+    const safeTenantId = assertTenantId(tenantId);
+    await this.ensureTables();
+    const student = await this.prisma.saasStudent.findFirst({
+      where: { id: studentId, tenantId: safeTenantId },
+    });
+    if (!student) {
+      throw new DomainError('NOT_FOUND', 'Student not found');
+    }
+
+    const existingRows = typeof this.prisma.$queryRawUnsafe === 'function'
+      ? await this.prisma
+          .$queryRawUnsafe<any[]>(
+            `SELECT * FROM saas_ptm_slots WHERE tenant_id = $1 AND student_id = $2`,
+            safeTenantId,
+            studentId,
+          )
+          .catch(() => [])
+      : [];
+    const existing = existingRows?.[0];
+    if (!existing) {
+      throw new DomainError('NOT_FOUND', 'No PTM booking found to cancel');
+    }
+
+    if (typeof this.prisma.$executeRawUnsafe === 'function') {
+      await this.prisma.$executeRawUnsafe(
+        `DELETE FROM saas_ptm_slots WHERE tenant_id = $1 AND student_id = $2`,
+        safeTenantId,
+        studentId,
+      );
+    }
+
+    const custom =
+      (student as any).extendedProfile && typeof (student as any).extendedProfile === 'object'
+        ? (student as any).extendedProfile
+        : {};
+    const teacherInfo = await this.resolveClassTeacher(
+      safeTenantId,
+      student.sectionId,
+      custom,
+      existing.teacher_name,
+    );
+    if (teacherInfo.staffId) {
+      const teacherUserIds = await resolveStaffUserIds(
+        this.prisma,
+        safeTenantId,
+        teacherInfo.staffId,
+        teacherInfo.staff,
+      ).catch(() => []);
+      if (teacherUserIds.length > 0) {
+        await dispatchInAppNotifications(this.prisma, this.idGen, safeTenantId, {
+          userIds: teacherUserIds,
+          title: `PTM Slot Cancelled: ${student.fullName}`,
+          body: `Parent of ${student.fullName} cancelled PTM slot ${existing.slot_label}.`,
+          type: 'PTM',
+          link: '/ptm',
+        }).catch(() => {});
+      }
+    }
+
+    return this.getChildPtm(safeTenantId, studentId);
   }
 }

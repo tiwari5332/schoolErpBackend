@@ -35,25 +35,43 @@ export function normalizePreferenceJson(raw: unknown): Record<string, any> | nul
   return null;
 }
 
+const initializedPrefPrisms = new WeakMap<object, Promise<boolean>>();
+const geofenceColsCache = new WeakMap<
+  object,
+  Promise<{ hasLat: boolean; hasLng: boolean; hasRadius: boolean }>
+>();
+
 /**
  * Ensures the JSONB tenant preferences table exists before preference reads or writes.
  */
 export async function ensureTenantPreferencesTable(
   prisma: GeofencePrismaLike,
 ): Promise<boolean> {
-  if (typeof prisma?.$executeRawUnsafe !== 'function') return false;
-  try {
-    await prisma.$executeRawUnsafe(`
-      CREATE TABLE IF NOT EXISTS saas_tenant_preferences (
-        tenant_id VARCHAR(64) PRIMARY KEY,
-        data JSONB NOT NULL,
-        updated_at TIMESTAMP DEFAULT NOW()
+  if (!prisma || typeof prisma !== 'object') return false;
+  const execRaw = prisma.$executeRawUnsafe;
+  if (typeof execRaw !== 'function') return false;
+  const cached = initializedPrefPrisms.get(prisma);
+  if (cached) return cached;
+
+  const promise = (async () => {
+    try {
+      await execRaw.call(
+        prisma,
+        `CREATE TABLE IF NOT EXISTS saas_tenant_preferences (
+          tenant_id VARCHAR(64) PRIMARY KEY,
+          data JSONB NOT NULL,
+          updated_at TIMESTAMP DEFAULT NOW()
+        );`,
       );
-    `);
-    return true;
-  } catch {
-    return false;
-  }
+      return true;
+    } catch {
+      initializedPrefPrisms.delete(prisma);
+      return false;
+    }
+  })();
+
+  initializedPrefPrisms.set(prisma, promise);
+  return promise;
 }
 
 export async function readTenantPreferencesJson(
@@ -100,30 +118,44 @@ async function getAvailableTenantGeofenceColumns(prisma: GeofencePrismaLike): Pr
   hasLng: boolean;
   hasRadius: boolean;
 }> {
-  if (typeof prisma?.$queryRawUnsafe !== 'function') {
+  if (!prisma || typeof prisma !== 'object') {
     return { hasLat: false, hasLng: false, hasRadius: false };
   }
-  try {
-    const rows = await prisma.$queryRawUnsafe<Array<{ column_name?: string }>>(
-      `SELECT column_name
-       FROM information_schema.columns
-       WHERE table_schema = current_schema()
-         AND table_name = 'tenants'
-         AND column_name IN ('campus_lat', 'campus_lng', 'geofence_radius_meters')`,
-    );
-    const cols = new Set(
-      (Array.isArray(rows) ? rows : [])
-        .map((r) => String(r?.column_name || '').toLowerCase())
-        .filter(Boolean),
-    );
-    return {
-      hasLat: cols.has('campus_lat'),
-      hasLng: cols.has('campus_lng'),
-      hasRadius: cols.has('geofence_radius_meters'),
-    };
-  } catch {
+  const queryRaw = prisma.$queryRawUnsafe;
+  if (typeof queryRaw !== 'function') {
     return { hasLat: false, hasLng: false, hasRadius: false };
   }
+  const cached = geofenceColsCache.get(prisma);
+  if (cached) return cached;
+
+  const promise = (async () => {
+    try {
+      const rows = await queryRaw.call(
+        prisma,
+        `SELECT column_name
+         FROM information_schema.columns
+         WHERE table_schema = current_schema()
+           AND table_name = 'tenants'
+           AND column_name IN ('campus_lat', 'campus_lng', 'geofence_radius_meters')`,
+      ) as Array<{ column_name?: string }>;
+      const cols = new Set(
+        (Array.isArray(rows) ? rows : [])
+          .map((r) => String(r?.column_name || '').toLowerCase())
+          .filter(Boolean),
+      );
+      return {
+        hasLat: cols.has('campus_lat'),
+        hasLng: cols.has('campus_lng'),
+        hasRadius: cols.has('geofence_radius_meters'),
+      };
+    } catch {
+      geofenceColsCache.delete(prisma);
+      return { hasLat: false, hasLng: false, hasRadius: false };
+    }
+  })();
+
+  geofenceColsCache.set(prisma, promise);
+  return promise;
 }
 
 /**

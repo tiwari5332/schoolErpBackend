@@ -11,11 +11,21 @@ import { IdGenerator } from './id.generator';
 export class IdMigrationService implements OnModuleInit {
   private readonly logger = new Logger(IdMigrationService.name);
   private static readonly READABLE_PATTERN = /^[A-Z0-9]{2,8}-[A-Z0-9]{2,6}-\d{4,}$/;
+  private static readonly MIGRATION_MARKER_KEY = '__SYS:LEGACY_ID_MIGRATION_V1__';
   private existingTables = new Set<string>();
+  private migrationPromise: Promise<void> | null = null;
 
   constructor(private readonly prisma: PrismaService) {}
 
   async onModuleInit() {
+    // Never block serverless/production cold-start HTTP handling waiting on full-database ID scans
+    if (
+      process.env.FORCE_LEGACY_ID_MIGRATION !== 'true' &&
+      (process.env.NODE_ENV === 'production' || Boolean(process.env.VERCEL))
+    ) {
+      void this.migrateLegacyIdsSafely();
+      return;
+    }
     await this.migrateLegacyIdsSafely();
   }
 
@@ -25,15 +35,28 @@ export class IdMigrationService implements OnModuleInit {
   }
 
   private async migrateLegacyIdsSafely() {
+    if (this.migrationPromise) return this.migrationPromise;
+    this.migrationPromise = this.runLegacyIdMigration();
+    return this.migrationPromise;
+  }
+
+  private async runLegacyIdMigration() {
     if (!this.prisma?.$queryRawUnsafe || !this.prisma?.$executeRawUnsafe) return;
 
-    let lockAcquired = false;
     try {
-      const lockRes: Array<{ locked: boolean }> = await this.prisma.$queryRawUnsafe(
-        `SELECT pg_try_advisory_lock(884422) as locked`,
-      );
-      lockAcquired = Boolean(lockRes?.[0]?.locked);
-      if (!lockAcquired) return;
+      if (process.env.FORCE_LEGACY_ID_MIGRATION !== 'true') {
+        try {
+          const markerRows: Array<{ last_val?: number }> = await this.prisma.$queryRawUnsafe(
+            `SELECT last_val FROM saas_id_sequences WHERE seq_key = $1 LIMIT 1`,
+            IdMigrationService.MIGRATION_MARKER_KEY,
+          );
+          if (Array.isArray(markerRows) && Number(markerRows[0]?.last_val || 0) >= 1) {
+            return;
+          }
+        } catch {
+          // Table doesn't exist yet; continue with one-time bootstrap check
+        }
+      }
 
       await this.prisma.$executeRawUnsafe(`
         CREATE TABLE IF NOT EXISTS saas_id_sequences (
@@ -42,29 +65,34 @@ export class IdMigrationService implements OnModuleInit {
         );
       `);
 
-      const tableRows: Array<{ table_name: string }> = await this.prisma.$queryRawUnsafe(
-        `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`,
-      );
+      const [tableRows, tenants] = await Promise.all([
+        this.prisma.$queryRawUnsafe<Array<{ table_name: string }>>(
+          `SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'`,
+        ),
+        this.prisma.$queryRawUnsafe<Array<{ id: string; slug: string; name: string }>>(
+          `SELECT id, slug, name FROM tenants`,
+        ).catch(() => []),
+      ]);
       this.existingTables = new Set((tableRows || []).map((r) => r.table_name));
       if (!this.existingTables.has('tenants')) return;
 
-      const tenants: Array<{ id: string; slug: string; name: string }> = await this.prisma.$queryRawUnsafe(
-        `SELECT id, slug, name FROM tenants`,
-      );
-      if (!Array.isArray(tenants) || tenants.length === 0) return;
-
-      for (const tenant of tenants) {
-        const schoolCode = IdGenerator.schoolCodeFromSlug(tenant.name || tenant.slug || tenant.id);
-        await this.healSplitMigratedClasses(tenant.id);
-        await this.migrateTenantEntities(tenant.id, schoolCode);
+      if (Array.isArray(tenants) && tenants.length > 0) {
+        for (const tenant of tenants) {
+          const schoolCode = IdGenerator.schoolCodeFromSlug(tenant.name || tenant.slug || tenant.id);
+          await this.healSplitMigratedClasses(tenant.id);
+          await this.migrateTenantEntities(tenant.id, schoolCode);
+        }
       }
+
+      await this.safeExec(
+        `INSERT INTO saas_id_sequences (seq_key, last_val)
+         VALUES ($1, 1)
+         ON CONFLICT (seq_key) DO UPDATE SET last_val = 1`,
+        IdMigrationService.MIGRATION_MARKER_KEY,
+      );
     } catch (err: any) {
       // Do not fail application startup in mocked/unreachable DB environments
       this.logger.warn(`Legacy ID migration skipped or partial: ${err?.message || err}`);
-    } finally {
-      if (lockAcquired) {
-        await this.safeExec(`SELECT pg_advisory_unlock(884422)`);
-      }
     }
   }
 

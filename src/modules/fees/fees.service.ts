@@ -9,8 +9,10 @@ import { createPaginationMeta } from '../../common/pagination.util';
 import { assertLinkedStudentAccess, assertTenantId } from '../../common/tenant-guard.util';
 import {
   dispatchInAppNotificationBatch,
+  dispatchInAppNotifications,
   NotificationBatchItem,
   resolveParentUserIdsByStudent,
+  resolveTargetUserIds,
 } from '../../common/notification.util';
 import {
   FeeCategoryCreateDto,
@@ -43,6 +45,7 @@ export const DEFAULT_FEE_CATEGORIES = [
 @Injectable()
 export class FeesService {
   private readonly logger = new Logger(FeesService.name);
+  private onlineOrdersTableEnsured = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -1247,7 +1250,18 @@ export class FeesService {
       reference: payment.reference || null,
       paidAt: payment.paidAt.toISOString(),
       collectedBy: payment.collectedBy,
-      lines: Array.isArray(payment.lines) ? payment.lines : [],
+      lines: Array.isArray(payment.lines)
+        ? (payment.lines as any[]).map((l) => ({
+            ...l,
+            title:
+              l?.title ||
+              (l?.categoryName
+                ? l.period
+                  ? `${l.categoryName} (${l.period})`
+                  : l.categoryName
+                : 'Fee Line'),
+          }))
+        : [],
       pdfUrl: `/api/fees/payments/${payment.id}/receipt`,
     };
   }
@@ -1587,15 +1601,138 @@ export class FeesService {
   // ONLINE PAYMENTS
   // ----------------------------------------------------
 
+  private async ensureOnlineOrdersTable(): Promise<void> {
+    if (this.onlineOrdersTableEnsured) return;
+    if (typeof this.prisma.$executeRawUnsafe !== 'function') {
+      this.onlineOrdersTableEnsured = true;
+      return;
+    }
+    try {
+      await this.prisma.$executeRawUnsafe(`
+        CREATE TABLE IF NOT EXISTS saas_fee_online_orders (
+          order_id TEXT PRIMARY KEY,
+          tenant_id TEXT NOT NULL,
+          student_id TEXT NOT NULL,
+          line_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+          expected_amount NUMERIC NOT NULL,
+          status TEXT NOT NULL DEFAULT 'PENDING',
+          payment_id TEXT,
+          expires_at TIMESTAMPTZ NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          paid_at TIMESTAMPTZ
+        )
+      `);
+      await this.prisma.$executeRawUnsafe(`
+        CREATE INDEX IF NOT EXISTS idx_saas_fee_online_orders_tenant_student
+          ON saas_fee_online_orders(tenant_id, student_id)
+      `);
+      this.onlineOrdersTableEnsured = true;
+    } catch {
+      // Safe no-op in mocked environments
+    }
+  }
+
+  private parseOnlineOrderLineIds(raw: unknown): string[] {
+    let items: unknown[] = [];
+    if (Array.isArray(raw)) {
+      items = raw;
+    } else if (typeof raw === 'string') {
+      try {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) items = parsed;
+      } catch {
+        items = [];
+      }
+    }
+    return Array.from(
+      new Set(
+        items
+          .map((x) => String(x || '').trim())
+          .filter((x) => x.length > 0 && x !== 'default'),
+      ),
+    );
+  }
+
+  private getFeeLineBalance(line: any): number {
+    if (line?.balance !== undefined && line?.balance !== null) {
+      return Math.max(0, Number(line.balance));
+    }
+    return Math.max(0, Number(line?.amount || 0) - Number(line?.paid || 0));
+  }
+
   async initiateOnlinePayment(tenantId: string, dto: FeeOnlineInitiateDto) {
-    assertTenantId(tenantId);
+    const safeTenantId = assertTenantId(tenantId);
     const student = await this.prisma.saasStudent.findFirst({
-      where: { id: dto.studentId, tenantId },
+      where: { id: dto.studentId, tenantId: safeTenantId },
     });
     if (!student) {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
+
+    const realLineIds = this.parseOnlineOrderLineIds(dto.lineIds);
+    if (realLineIds.length > 0) {
+      const candidateLines = await this.prisma.saasStudentFeeLine.findMany({
+        where: { tenantId: safeTenantId, studentId: dto.studentId, id: { in: realLineIds } },
+      });
+      const realIdSet = new Set(realLineIds);
+      const selectedLines = (candidateLines || []).filter(
+        (l: any) =>
+          l.tenantId === safeTenantId &&
+          l.studentId === dto.studentId &&
+          realIdSet.has(l.id),
+      );
+      if (selectedLines.length !== realLineIds.length) {
+        throw new DomainError('NOT_FOUND', 'One or more selected fee lines were not found for this student');
+      }
+      const unpaidLines = selectedLines.filter((l: any) => this.getFeeLineBalance(l) > 0);
+      if (unpaidLines.length === 0) {
+        throw new DomainError('VALIDATION_ERROR', 'Selected fee lines have no pending balance');
+      }
+      const maxSelectable = unpaidLines.reduce(
+        (sum: number, l: any) => sum + this.getFeeLineBalance(l),
+        0,
+      );
+      if (Number(dto.amount) > maxSelectable + 0.01) {
+        throw new DomainError(
+          'VALIDATION_ERROR',
+          'Payment amount exceeds selected fee lines outstanding balance',
+        );
+      }
+    } else {
+      let totalOutstanding = Math.max(0, Number(student.feeDue || 0));
+      if (totalOutstanding <= 0 && typeof this.prisma.saasStudentFeeLine?.findMany === 'function') {
+        const unpaid = await this.prisma.saasStudentFeeLine.findMany({
+          where: { tenantId: safeTenantId, studentId: dto.studentId, balance: { gt: 0 } },
+        });
+        totalOutstanding = (unpaid || [])
+          .filter((l: any) => l.tenantId === safeTenantId && l.studentId === dto.studentId)
+          .reduce((sum: number, l: any) => sum + this.getFeeLineBalance(l), 0);
+      }
+      if (totalOutstanding <= 0) {
+        throw new DomainError('VALIDATION_ERROR', 'No pending fee dues available for payment');
+      }
+      if (Number(dto.amount) > totalOutstanding + 0.01) {
+        throw new DomainError('VALIDATION_ERROR', 'Payment amount exceeds student outstanding dues');
+      }
+    }
+
     const orderId = `ord_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+    const expiresAt = new Date(Date.now() + 30 * 60 * 1000);
+
+    if (typeof this.prisma.$executeRawUnsafe === 'function') {
+      await this.ensureOnlineOrdersTable();
+      await this.prisma.$executeRawUnsafe(
+        `INSERT INTO saas_fee_online_orders (order_id, tenant_id, student_id, line_ids, expected_amount, status, expires_at)
+         VALUES ($1, $2, $3, $4::jsonb, $5, 'PENDING', $6)`,
+        orderId,
+        safeTenantId,
+        dto.studentId,
+        JSON.stringify(realLineIds),
+        Number(dto.amount),
+        expiresAt,
+      );
+    }
+
     return {
       orderId,
       amount: dto.amount,
@@ -1605,24 +1742,174 @@ export class FeesService {
   }
 
   async confirmOnlinePayment(tenantId: string, userId: string, dto: FeeOnlineConfirmDto) {
+    const safeTenantId = assertTenantId(tenantId);
     const student = await this.prisma.saasStudent.findFirst({
-      where: { id: dto.studentId, tenantId },
+      where: { id: dto.studentId, tenantId: safeTenantId },
     });
     if (!student) {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
 
-    const collectRes = await this.collectFee(tenantId, userId, {
+    let orderRow: any = null;
+    if (typeof this.prisma.$queryRawUnsafe === 'function') {
+      await this.ensureOnlineOrdersTable();
+      const rows = await this.prisma
+        .$queryRawUnsafe<any[]>(
+          `SELECT order_id, tenant_id, student_id, line_ids, expected_amount, status, expires_at
+           FROM saas_fee_online_orders
+           WHERE order_id = $1
+           LIMIT 1`,
+          dto.orderId,
+        )
+        .catch(() => []);
+      orderRow = Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+    }
+
+    if (orderRow) {
+      if (orderRow.tenant_id !== safeTenantId) {
+        throw new DomainError('NOT_FOUND', 'Payment order not found');
+      }
+      if (orderRow.student_id !== dto.studentId) {
+        throw new DomainError('FORBIDDEN', 'Payment order does not belong to this student');
+      }
+      const orderStatus = String(orderRow.status || '').toUpperCase();
+      if (orderStatus === 'PAID') {
+        throw new DomainError('CONFLICT', 'This online payment order has already been confirmed');
+      }
+      if (orderStatus !== 'PENDING') {
+        throw new DomainError('CONFLICT', 'Payment order is not pending confirmation');
+      }
+      if (orderRow.expires_at) {
+        const expMs = new Date(orderRow.expires_at).getTime();
+        if (!Number.isNaN(expMs) && expMs < Date.now()) {
+          throw new DomainError('PAYMENT_FAILED', 'Payment order has expired. Please initiate a new payment.');
+        }
+      }
+      if (Math.abs(Number(dto.amount) - Number(orderRow.expected_amount)) > 0.01) {
+        throw new DomainError('VALIDATION_ERROR', 'Confirmed payment amount does not match initiated order amount');
+      }
+    }
+
+    const razorpaySecret = (process.env.RAZORPAY_KEY_SECRET || '').trim();
+    if (razorpaySecret) {
+      const providedSignature = String(dto.signature || '').trim();
+      if (!providedSignature) {
+        throw new DomainError('PAYMENT_FAILED', 'Payment gateway signature is required');
+      }
+      const expectedSignature = crypto
+        .createHmac('sha256', razorpaySecret)
+        .update(`${dto.orderId}|${dto.paymentId}`)
+        .digest('hex');
+      const providedBuf = Buffer.from(providedSignature, 'utf8');
+      const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+      if (
+        providedBuf.length !== expectedBuf.length ||
+        !crypto.timingSafeEqual(providedBuf, expectedBuf)
+      ) {
+        throw new DomainError('PAYMENT_FAILED', 'Invalid payment gateway signature');
+      }
+    }
+
+    const dtoLineIds = this.parseOnlineOrderLineIds(dto.lineIds);
+    const orderLineIds = this.parseOnlineOrderLineIds(orderRow?.line_ids);
+    if (orderLineIds.length > 0 && dtoLineIds.length > 0) {
+      const allowedSet = new Set(orderLineIds);
+      if (dtoLineIds.some((id) => !allowedSet.has(id))) {
+        throw new DomainError('VALIDATION_ERROR', 'Confirmed fee lines do not match initiated payment order');
+      }
+    }
+    const targetLineIds = dtoLineIds.length > 0 ? dtoLineIds : orderLineIds;
+
+    let lineAllocations: Array<{ lineId: string; amount: number }> | undefined;
+    if (targetLineIds.length > 0) {
+      const candidateLines = await this.prisma.saasStudentFeeLine.findMany({
+        where: {
+          tenantId: safeTenantId,
+          studentId: dto.studentId,
+          id: { in: targetLineIds },
+          balance: { gt: 0 },
+        },
+        orderBy: { dueDate: 'asc' },
+      });
+      const targetSet = new Set(targetLineIds);
+      const unpaidLines = (candidateLines || []).filter(
+        (l: any) =>
+          l.tenantId === safeTenantId &&
+          l.studentId === dto.studentId &&
+          targetSet.has(l.id) &&
+          this.getFeeLineBalance(l) > 0,
+      );
+      if (unpaidLines.length === 0) {
+        throw new DomainError('VALIDATION_ERROR', 'Selected fee lines have no pending balance to settle');
+      }
+      const maxSelectable = unpaidLines.reduce(
+        (sum: number, l: any) => sum + this.getFeeLineBalance(l),
+        0,
+      );
+      if (Number(dto.amount) > maxSelectable + 0.01) {
+        throw new DomainError(
+          'VALIDATION_ERROR',
+          'Payment amount exceeds remaining balance of selected fee lines',
+        );
+      }
+
+      let remaining = Number(dto.amount);
+      const allocations: Array<{ lineId: string; amount: number }> = [];
+      for (const line of unpaidLines) {
+        if (remaining <= 0) break;
+        const bal = this.getFeeLineBalance(line);
+        const allocAmt = Math.min(remaining, bal);
+        if (allocAmt > 0) {
+          allocations.push({ lineId: line.id, amount: Number(allocAmt.toFixed(2)) });
+          remaining = Number((remaining - allocAmt).toFixed(2));
+        }
+      }
+      if (allocations.length > 0) {
+        lineAllocations = allocations;
+      }
+    }
+
+    const collectRes = await this.collectFee(safeTenantId, userId, {
       studentId: dto.studentId,
       amount: dto.amount,
       mode: 'UPI',
       reference: dto.paymentId,
+      ...(lineAllocations ? { lineAllocations } : {}),
     });
+
+    if (typeof this.prisma.$executeRawUnsafe === 'function') {
+      await this.ensureOnlineOrdersTable();
+      await this.prisma
+        .$executeRawUnsafe(
+          `UPDATE saas_fee_online_orders
+           SET status = 'PAID', payment_id = $2, paid_at = NOW()
+           WHERE order_id = $1 AND tenant_id = $3`,
+          dto.orderId,
+          dto.paymentId,
+          safeTenantId,
+        )
+        .catch(() => {});
+    }
+
+    const parentUserIds = await resolveTargetUserIds(this.prisma, safeTenantId, {
+      targetAudience: 'PARENTS',
+      studentIds: [dto.studentId],
+    }).catch(() => []);
+    if (parentUserIds.length > 0) {
+      await dispatchInAppNotifications(this.prisma, this.idGen, safeTenantId, {
+        userIds: parentUserIds,
+        title: 'Online Fee Payment Confirmed',
+        body: `Payment of Rs. ${Number(dto.amount)} for ${student.fullName} is confirmed (Receipt #${collectRes.receipt.receiptNo}).`,
+        type: 'FEES',
+        link: '/fees',
+      }).catch(() => {});
+    }
 
     return {
       success: true,
       receiptNo: collectRes.receipt.receiptNo,
       paymentId: dto.paymentId,
+      receiptId: collectRes.payment.id,
     };
   }
 }

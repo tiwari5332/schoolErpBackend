@@ -293,4 +293,71 @@ describe('Students Module Extended Lifecycle & Fixes Suite', () => {
     await service.deleteStudent(tenantId, s1.id, false);
     expect(mockStudents.find((x) => x.id === s1.id)?.status).toBe('INACTIVE');
   });
+
+  it('emails parent ID, temporary password, mobile hint, and login URL when onboarding student (including extendedProfile email & sibling re-link)', async () => {
+    const mailMock = {
+      sendPortalInvitationEmail: vi.fn(async () => true),
+      sendNotificationEmail: vi.fn(async () => true),
+    } as any;
+    const svcWithMail = new StudentsService(createMockPrisma() as any, clock, idGen, mailMock);
+
+    // 1. Onboard student omitting createGuardianLogin while providing extendedProfile.father.email
+    const first = await svcWithMail.createStudent(tenantId, {
+      admissionNo: 'KPS-9001',
+      firstName: 'Meera',
+      lastName: 'Verma',
+      gender: 'FEMALE',
+      dob: '2014-05-10',
+      classId: 'cls_5',
+      sectionId: 'sec_5a',
+      admissionDate: '2026-04-01',
+      guardians: [{ name: 'Suresh Verma', relation: 'FATHER', phone: '9876543211', isPrimary: true }],
+      extendedProfile: { father: { name: 'Suresh Verma', phone: '9876543211', email: 'Suresh.Verma@Parent.com' } },
+    });
+
+    expect(first.admissionNo).toBe('KPS-9001');
+    const parentUser = mockUsers.find((u) => u.email === 'suresh.verma@parent.com');
+    expect(parentUser).toBeDefined();
+    expect(parentUser.mustChangePassword).toBe(true);
+    expect(parentUser.linkedStudentIds).toContain(first.id);
+
+    expect(mailMock.sendPortalInvitationEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toEmail: 'suresh.verma@parent.com',
+        userName: 'Suresh Verma',
+        roleName: 'Parent / Guardian',
+        roleIdLabel: 'Student ID',
+        userId: 'KPS-9001',
+        mobileNo: '9876543211',
+        schoolCode: 'kps',
+        tempPassword: expect.stringMatching(/^Edu[a-f0-9]+!$/),
+        loginUrl: expect.stringContaining('slug=kps'),
+      }),
+    );
+    // Avoid sending duplicate Admission Confirmation email when portal invite was already sent
+    expect(mailMock.sendNotificationEmail).not.toHaveBeenCalled();
+
+    // 2. Onboard sibling to same parent email while still pending activation -> links child & re-sends fresh temp password
+    mailMock.sendPortalInvitationEmail.mockClear();
+    const second = await svcWithMail.createStudent(tenantId, {
+      admissionNo: 'KPS-9002',
+      firstName: 'Aarav',
+      lastName: 'Verma',
+      gender: 'MALE',
+      dob: '2016-08-12',
+      classId: 'cls_5',
+      sectionId: 'sec_5a',
+      admissionDate: '2026-04-02',
+      guardians: [{ name: 'Suresh Verma', relation: 'FATHER', phone: '9876543211', email: 'suresh.verma@parent.com', isPrimary: true, createLogin: true }],
+    });
+
+    const updatedParent = mockUsers.find((u) => u.id === parentUser.id);
+    expect(updatedParent.linkedStudentIds).toEqual([first.id, second.id]);
+    expect(mailMock.sendPortalInvitationEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toEmail: 'suresh.verma@parent.com',
+        userId: 'KPS-9002',
+      }),
+    );
+  });
 });

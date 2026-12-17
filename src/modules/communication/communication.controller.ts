@@ -13,6 +13,7 @@ import {
 import { CommunicationService } from './communication.service';
 import { Endpoint } from '../../contract/endpoint.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { RequirePermission } from '../../common/decorators/permissions.decorator';
 import {
   NoticesQuerySchema,
   NoticeCreateSchema,
@@ -117,12 +118,14 @@ export class CommunicationController {
   }
 
   @Endpoint('THREADS_LIST')
+  @RequirePermission('communication.view')
   @Get('/communication/threads')
   async getThreads(@CurrentUser() user: CurrentUserPayload) {
     return this.communicationService.getThreads(user.tenantId, user.userId);
   }
 
   @Endpoint('THREAD_CREATE')
+  @RequirePermission('communication.view', 'communication.send')
   @Post('/communication/threads')
   @HttpCode(HttpStatus.CREATED)
   async createThread(
@@ -130,10 +133,11 @@ export class CommunicationController {
     @Body() body: unknown,
   ) {
     const dto = validate<ThreadCreateDto>(ThreadCreateSchema, body);
-    return this.communicationService.createThread(user.tenantId, user.userId, dto);
+    return this.communicationService.createThread(user.tenantId, user.userId, dto, user);
   }
 
   @Endpoint('THREAD_MESSAGES')
+  @RequirePermission('communication.view')
   @Get('/communication/threads/:threadId/messages')
   async getThreadMessages(
     @CurrentUser() user: CurrentUserPayload,
@@ -143,6 +147,7 @@ export class CommunicationController {
   }
 
   @Endpoint('THREAD_SEND')
+  @RequirePermission('communication.view', 'communication.send')
   @Post('/communication/threads/:threadId/messages')
   @HttpCode(HttpStatus.CREATED)
   async sendMessage(
@@ -155,6 +160,7 @@ export class CommunicationController {
   }
 
   @Endpoint('THREAD_READ')
+  @RequirePermission('communication.view')
   @Post('/communication/threads/:threadId/read')
   @HttpCode(HttpStatus.OK)
   async markThreadRead(

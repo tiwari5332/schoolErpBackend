@@ -9,6 +9,7 @@ import {
 import { FastifyReply, FastifyRequest } from 'fastify';
 import { ZodError } from 'zod';
 import { DomainError } from './domain.error';
+import { isTransientConnectionError } from '../infra/db/prisma.service';
 
 @Catch()
 export class GlobalExceptionFilter implements ExceptionFilter {
@@ -64,6 +65,11 @@ export class GlobalExceptionFilter implements ExceptionFilter {
       else if (status === HttpStatus.TOO_MANY_REQUESTS) code = 'RATE_LIMITED';
       else if (status === HttpStatus.PAYMENT_REQUIRED) code = 'SUBSCRIPTION_EXPIRED';
       else if (status === HttpStatus.UNPROCESSABLE_ENTITY) code = 'VALIDATION_ERROR';
+    } else if (isTransientConnectionError(exception)) {
+      status = HttpStatus.SERVICE_UNAVAILABLE;
+      code = 'SERVICE_UNAVAILABLE';
+      message = 'Database temporarily unavailable. Please retry shortly.';
+      this.logger.warn(`Transient DB unavailability: ${(exception as any)?.message || exception}`);
     } else if (exception instanceof Error) {
       this.logger.error(`Unhandled Exception: ${exception.message}`, exception.stack);
       message = 'An unexpected internal server error occurred';

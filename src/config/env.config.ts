@@ -58,6 +58,58 @@ export const EnvSchema = z.object({
 
 export type EnvConfig = z.infer<typeof EnvSchema>;
 
+export function normalizeRuntimeDatabaseUrl(rawUrl: string, nodeEnv?: string): string {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || (!trimmed.startsWith('postgres://') && !trimmed.startsWith('postgresql://'))) {
+    return rawUrl;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return rawUrl;
+  }
+
+  if (parsed.hostname.toLowerCase().endsWith('.neon.tech')) {
+    const labels = parsed.hostname.split('.');
+    if (labels[0] && labels[0].startsWith('ep-') && !labels[0].endsWith('-pooler')) {
+      labels[0] = `${labels[0]}-pooler`;
+      parsed.hostname = labels.join('.');
+    }
+    if (!parsed.searchParams.has('pgbouncer')) {
+      parsed.searchParams.set('pgbouncer', 'true');
+    }
+    const existingConnectTimeout = Number(parsed.searchParams.get('connect_timeout'));
+    if (!Number.isFinite(existingConnectTimeout) || existingConnectTimeout < 20) {
+      parsed.searchParams.set('connect_timeout', '20');
+    }
+    const existingPoolTimeout = Number(parsed.searchParams.get('pool_timeout'));
+    if (!Number.isFinite(existingPoolTimeout) || existingPoolTimeout < 30) {
+      parsed.searchParams.set('pool_timeout', '30');
+    }
+    const existingLimit = Number(parsed.searchParams.get('connection_limit'));
+    if (!Number.isFinite(existingLimit) || existingLimit <= 0) {
+      const defaultLimit =
+        nodeEnv === 'production' || Boolean(process.env.VERCEL) ? '5' : '10';
+      parsed.searchParams.set('connection_limit', defaultLimit);
+    }
+    return parsed.toString();
+  }
+
+  return rawUrl;
+}
+
+export function sanitizeDatabaseHost(rawUrl?: string): string {
+  if (!rawUrl) return 'unknown';
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+  } catch {
+    return 'unknown';
+  }
+}
+
 let parsedConfig: EnvConfig;
 try {
   parsedConfig = EnvSchema.parse(process.env);
@@ -86,6 +138,11 @@ try {
       'vitest_ephemeral_test_secret_only_32_bytes_min_length',
   });
 }
+
+parsedConfig = {
+  ...parsedConfig,
+  DATABASE_URL: normalizeRuntimeDatabaseUrl(parsedConfig.DATABASE_URL, parsedConfig.NODE_ENV),
+};
 
 export const env = parsedConfig;
 

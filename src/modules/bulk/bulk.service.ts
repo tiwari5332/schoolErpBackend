@@ -1,10 +1,12 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { PrismaService } from '../../infra/db/prisma.service';
+import { MailService } from '../../infra/mail/mail.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { DomainError } from '../../common/domain.error';
 import { createPaginationMeta } from '../../common/pagination.util';
 import { assertTenantId } from '../../common/tenant-guard.util';
+import { provisionPortalUserAccount } from '../../common/portal-account.util';
 import { BulkUploadDto, BulkHistoryQueryDto } from './dto/bulk.dto';
 
 export const BULK_TEMPLATES: Record<string, { headers: string[]; sampleRow: string[] }> = {
@@ -32,10 +34,13 @@ export const BULK_TEMPLATES: Record<string, { headers: string[]; sampleRow: stri
 
 @Injectable()
 export class BulkService {
+  private readonly logger = new Logger(BulkService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     _clock: Clock,
     private readonly idGen: IdGenerator,
+    @Optional() private readonly mailService?: MailService,
   ) {}
 
   private assertBulkEntityPermission(
@@ -188,10 +193,15 @@ export class BulkService {
     let committed = 0;
 
     if (entity === 'STUDENTS' && validRows.length > 0 && this.prisma.schoolClass?.findMany && this.prisma.saasStudent?.create) {
-      const classes = await this.prisma.schoolClass.findMany({
-        where: { tenantId },
-        include: { sections: true },
-      });
+      const [classes, tenant] = await Promise.all([
+        this.prisma.schoolClass.findMany({
+          where: { tenantId },
+          include: { sections: true },
+        }),
+        this.prisma.tenant?.findFirst
+          ? this.prisma.tenant.findFirst({ where: { id: tenantId }, select: { name: true, slug: true } }).catch(() => null)
+          : Promise.resolve(null),
+      ]);
       const baseCount = await this.prisma.saasStudent.count({ where: { tenantId } });
 
       for (let i = 0; i < validRows.length; i++) {
@@ -209,6 +219,16 @@ export class BulkService {
 
         const dup = await this.prisma.saasStudent.findFirst({ where: { tenantId, admissionNo } });
         if (dup) continue;
+
+        const guardianName = d.guardianName || d.GuardianName || 'Parent / Guardian';
+        const guardianPhone = String(d.guardianPhone || d.phone || d.Phone || '9999999999');
+        const guardianEmailRaw = d.guardianEmail || d.GuardianEmail || d.email || d.Email;
+        const guardianEmail =
+          typeof guardianEmailRaw === 'string' && guardianEmailRaw.includes('@')
+            ? guardianEmailRaw.trim()
+            : undefined;
+        const skipLogin =
+          String(d.createLogin ?? d.createGuardianLogin ?? '').trim().toLowerCase() === 'false';
 
         const stuId = await this.idGen.nextId('STD', tenantId);
         await this.prisma.saasStudent.create({
@@ -229,17 +249,36 @@ export class BulkService {
             admissionDate: new Date().toISOString().split('T')[0],
             status: 'ACTIVE',
             guardians: [{
-              name: d.guardianName || d.GuardianName || 'Parent / Guardian',
+              name: guardianName,
               relation: 'FATHER',
-              phone: String(d.guardianPhone || d.phone || d.Phone || '9999999999'),
-              email: d.guardianEmail || d.email || undefined,
+              phone: guardianPhone,
+              email: guardianEmail,
               isPrimary: true,
+              createLogin: !skipLogin && Boolean(guardianEmail),
             }],
             attendancePercent: 0,
             feeDue: 0,
             documents: [],
           },
         });
+
+        if (!skipLogin && guardianEmail) {
+          await provisionPortalUserAccount(
+            { prisma: this.prisma, idGen: this.idGen, mailService: this.mailService, logger: this.logger },
+            {
+              tenantId,
+              studentId: stuId,
+              studentName: fullName,
+              admissionNo,
+              email: guardianEmail,
+              name: guardianName,
+              phone: guardianPhone,
+              rolePreference: 'PARENT',
+              schoolName: tenant?.name,
+              schoolSlug: tenant?.slug,
+            },
+          );
+        }
         committed++;
       }
     } else if (entity === 'STAFF' && validRows.length > 0 && this.prisma.tenantRole?.findMany && this.prisma.saasStaff?.create) {

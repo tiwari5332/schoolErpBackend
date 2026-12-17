@@ -16,6 +16,17 @@ export class AuthRepository {
     return this.prisma.tenant.findUnique({ where: { id } });
   }
 
+  async findTenantByIdOrSlug(idOrSlug: string): Promise<Tenant | null> {
+    if (typeof (this.prisma.tenant as any)?.findFirst === 'function') {
+      return (this.prisma.tenant as any).findFirst({
+        where: { OR: [{ id: idOrSlug }, { slug: idOrSlug }] },
+      });
+    }
+    const byId = await this.findTenantById(idOrSlug);
+    if (byId) return byId;
+    return this.findTenantBySlug(idOrSlug);
+  }
+
   async listTenants(search?: string): Promise<Array<{ id: string; name: string; slug: string }>> {
     const where: any = {
       status: {
@@ -157,6 +168,7 @@ export class AuthRepository {
       where.tenantId = tenantId;
     }
 
+    const shouldCheckStaffCode = !clean.includes('@');
     const [directUsers, staffUsers] = await Promise.all([
       this.prisma.user.findMany({
         where,
@@ -165,7 +177,9 @@ export class AuthRepository {
           tenant: true,
         },
       }),
-      this.findUsersByStaffEmployeeCode(clean, tenantId),
+      shouldCheckStaffCode
+        ? this.findUsersByStaffEmployeeCode(clean, tenantId)
+        : Promise.resolve([]),
     ]);
 
     const byId = new Map<string, UserWithRole>();
