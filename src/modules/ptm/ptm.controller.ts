@@ -51,6 +51,16 @@ export class PtmController {
   }
 
   @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER', 'PARENT', 'STUDENT')
+  @Get('/portal/children/:studentId/remarks')
+  async getChildRemarks(
+    @CurrentUser() user: CurrentUserPayload,
+    @Param('studentId') studentId: string,
+  ) {
+    await this.ptmService.assertStudentAccess(user.tenantId, user, studentId);
+    return this.ptmService.getChildRemarks(user.tenantId, studentId);
+  }
+
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER', 'PARENT', 'STUDENT')
   @Get('/portal/children/:studentId/ptm')
   async getChildPtm(
     @CurrentUser() user: CurrentUserPayload,

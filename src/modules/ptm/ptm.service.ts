@@ -197,7 +197,7 @@ export class PtmService {
       `INSERT INTO saas_student_remarks (id, tenant_id, student_id, student_name, roll_no, remark, notified_at, created_by, updated_at)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
        ON CONFLICT (tenant_id, student_id)
-       DO UPDATE SET remark = $6, notified_at = COALESCE($7, saas_student_remarks.notified_at), updated_at = NOW()`,
+       DO UPDATE SET remark = $6, notified_at = COALESCE($7, saas_student_remarks.notified_at), created_by = COALESCE($8, saas_student_remarks.created_by), updated_at = NOW()`,
       id,
       tenantId,
       studentId,
@@ -229,6 +229,164 @@ export class PtmService {
       studentName: student.fullName,
       remark,
       notified: body.notifyParent !== false,
+    };
+  }
+
+  private toIsoStringOrNull(value: unknown): string | null {
+    if (!value) return null;
+    if (value instanceof Date) {
+      return Number.isNaN(value.getTime()) ? null : value.toISOString();
+    }
+    const parsed = new Date(String(value));
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+    const raw = String(value).trim();
+    return raw || null;
+  }
+
+  async getChildRemarks(tenantId: string, studentId: string) {
+    const safeTenantId = assertTenantId(tenantId);
+    await this.ensureTables();
+
+    const student = await this.prisma.saasStudent.findFirst({
+      where: { id: studentId, tenantId: safeTenantId },
+    });
+    if (!student) {
+      throw new DomainError('NOT_FOUND', 'Student not found');
+    }
+
+    const rows =
+      typeof this.prisma.$queryRawUnsafe === 'function'
+        ? await this.prisma
+            .$queryRawUnsafe<any[]>(
+              `SELECT id, tenant_id, student_id, student_name, roll_no, remark, notified_at, created_by, updated_at
+               FROM saas_student_remarks
+               WHERE tenant_id = $1 AND student_id = $2
+               ORDER BY COALESCE(notified_at, updated_at) DESC, updated_at DESC`,
+              safeTenantId,
+              studentId,
+            )
+            .catch(() => [])
+        : [];
+
+    const validRows = (rows || []).filter(
+      (r: any) =>
+        r &&
+        (!r.tenant_id || r.tenant_id === safeTenantId) &&
+        (!r.student_id || r.student_id === studentId) &&
+        Boolean(String(r.remark || '').trim()),
+    );
+
+    if (validRows.length === 0) {
+      return {
+        studentId: student.id,
+        studentName: student.fullName,
+        items: [],
+      };
+    }
+
+    const custom =
+      (student as any).extendedProfile && typeof (student as any).extendedProfile === 'object'
+        ? (student as any).extendedProfile
+        : {};
+    const creatorIds = Array.from(
+      new Set(validRows.map((r: any) => String(r.created_by || '').trim()).filter(Boolean)),
+    );
+
+    const [classTeacher, userRows] = await Promise.all([
+      this.resolveClassTeacher(safeTenantId, student.sectionId, custom),
+      creatorIds.length > 0 && typeof this.prisma.user?.findMany === 'function'
+        ? this.prisma.user
+            .findMany({
+              where: { tenantId: safeTenantId, id: { in: creatorIds } },
+              select: { id: true, tenantId: true, name: true, linkedStaffId: true },
+            })
+            .catch(() => [])
+        : creatorIds.length > 0 && typeof this.prisma.user?.findUnique === 'function'
+          ? Promise.all(
+              creatorIds.map((uid) =>
+                this.prisma.user.findUnique({ where: { id: uid } }).catch(() => null),
+              ),
+            )
+          : Promise.resolve([]),
+    ]);
+
+    const userById = new Map<string, any>();
+    const linkedStaffIds: string[] = [];
+    for (const u of userRows || []) {
+      if (!u?.id) continue;
+      if (u.tenantId && u.tenantId !== safeTenantId) continue;
+      userById.set(String(u.id), u);
+      if (u.linkedStaffId) linkedStaffIds.push(String(u.linkedStaffId));
+    }
+
+    const staffLookupIds = Array.from(new Set([...linkedStaffIds, ...creatorIds]));
+    const staffRows =
+      (creatorIds.length > 0 || linkedStaffIds.length > 0) &&
+      typeof this.prisma.saasStaff?.findMany === 'function'
+        ? await this.prisma.saasStaff
+            .findMany({
+              where: {
+                tenantId: safeTenantId,
+                OR: [
+                  ...(creatorIds.length > 0 ? [{ userId: { in: creatorIds } }] : []),
+                  ...(staffLookupIds.length > 0 ? [{ id: { in: staffLookupIds } }] : []),
+                ],
+              },
+              select: {
+                id: true,
+                tenantId: true,
+                userId: true,
+                fullName: true,
+                firstName: true,
+                lastName: true,
+              },
+            })
+            .catch(() => [])
+        : [];
+
+    const staffById = new Map<string, any>();
+    const staffByUserId = new Map<string, any>();
+    for (const st of staffRows || []) {
+      if (!st?.id) continue;
+      if (st.tenantId && st.tenantId !== safeTenantId) continue;
+      staffById.set(String(st.id), st);
+      if (st.userId) staffByUserId.set(String(st.userId), st);
+    }
+
+    const items = validRows.map((r: any, idx: number) => {
+      const creatorId = String(r.created_by || '').trim();
+      const creatorUser = creatorId ? userById.get(creatorId) : undefined;
+      const creatorStaff =
+        (creatorUser?.linkedStaffId ? staffById.get(String(creatorUser.linkedStaffId)) : undefined) ||
+        (creatorId ? staffByUserId.get(creatorId) || staffById.get(creatorId) : undefined);
+
+      const staffName = creatorStaff
+        ? String(
+            creatorStaff.fullName ||
+              `${creatorStaff.firstName || ''} ${creatorStaff.lastName || ''}`.trim(),
+          ).trim()
+        : '';
+      const userName = creatorUser?.name ? String(creatorUser.name).trim() : '';
+      const teacherName = staffName || userName || classTeacher.name || 'Class Teacher';
+
+      const notifiedAt = this.toIsoStringOrNull(r.notified_at);
+      const updatedAt = this.toIsoStringOrNull(r.updated_at) || notifiedAt || new Date().toISOString();
+
+      return {
+        id: String(r.id || `rmk_${student.id}_${idx + 1}`),
+        remark: String(r.remark || ''),
+        teacherName,
+        notifiedAt,
+        updatedAt,
+      };
+    });
+
+    return {
+      studentId: student.id,
+      studentName: student.fullName,
+      items,
     };
   }
 

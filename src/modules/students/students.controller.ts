@@ -294,16 +294,16 @@ export class StudentsController {
   }
 
   @RequirePermission('students.view')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER')
   @Get('/students/:studentId/incidents')
   async getIncidents(
     @CurrentUser() user: CurrentUserPayload,
     @Param('studentId') studentId: string,
   ) {
+    await this.studentsService.assertStudentAccess(user.tenantId, user, studentId);
     return this.studentsService.getStudentIncidents(user.tenantId, studentId);
   }
 
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER')
+  @RequirePermission('students.update')
   @Post('/students/:studentId/incidents')
   @HttpCode(HttpStatus.CREATED)
   async createIncident(

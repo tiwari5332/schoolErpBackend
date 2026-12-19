@@ -1199,6 +1199,81 @@ export class DocumentsService {
   // 5. STAFF IDENTITY CARD (ID CARD) PDF
   // ----------------------------------------------------
 
+  private decodeSupportedImageBuffer(rawPhoto?: unknown): Buffer | null {
+    if (typeof rawPhoto !== 'string') return null;
+    const trimmed = rawPhoto.trim();
+    if (!trimmed) return null;
+
+    let base64Part = '';
+    const dataUrlMatch = /^data:([^;]+);base64,(.+)$/is.exec(trimmed);
+    if (dataUrlMatch) {
+      const mime = dataUrlMatch[1].trim().toLowerCase();
+      if (!['image/png', 'image/jpeg', 'image/jpg'].includes(mime)) {
+        return null;
+      }
+      base64Part = dataUrlMatch[2].replace(/\s+/g, '');
+    } else if (/^https?:\/\//i.test(trimmed)) {
+      return null;
+    } else {
+      base64Part = trimmed.replace(/\s+/g, '');
+    }
+
+    if (!base64Part || !/^[A-Za-z0-9+/]+={0,2}$/.test(base64Part)) {
+      return null;
+    }
+
+    try {
+      const buf = Buffer.from(base64Part, 'base64');
+      const isPng =
+        buf.length >= 24 &&
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47 &&
+        buf[4] === 0x0d &&
+        buf[5] === 0x0a &&
+        buf[6] === 0x1a &&
+        buf[7] === 0x0a;
+      const isJpeg = buf.length >= 4 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+      return isPng || isJpeg ? buf : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private tryRenderPhotoInBox(
+    doc: PDFKit.PDFDocument,
+    rawPhoto: unknown,
+    x: number,
+    y: number,
+    size: number,
+    radius: number,
+    accent: string,
+  ): boolean {
+    const imgBuf = this.decodeSupportedImageBuffer(rawPhoto);
+    if (!imgBuf) return false;
+    try {
+      doc.save();
+      doc.roundedRect(x, y, size, size, radius).clip();
+      doc.rect(x, y, size, size).fill('#F8FAFC');
+      doc.image(imgBuf, x + 1, y + 1, {
+        fit: [size - 2, size - 2],
+        align: 'center',
+        valign: 'center',
+      });
+      doc.restore();
+      doc.roundedRect(x, y, size, size, radius).lineWidth(1.5).strokeColor(accent).stroke();
+      return true;
+    } catch {
+      try {
+        doc.restore();
+      } catch {
+        // ignore restore error
+      }
+      return false;
+    }
+  }
+
   async generateStaffIdCardPdf(
     tenantId: string,
     staffId: string,
@@ -1279,15 +1354,26 @@ export class DocumentsService {
         });
       }
 
-      // Photo Placeholder Box
+      // Photo Box (embeds PNG/JPEG photoUrl when valid, otherwise falls back to placeholder)
       const photoSize = 74;
       const photoX = cardX + (cardW - photoSize) / 2;
       const photoY = cardY + 88;
-      doc.roundedRect(photoX, photoY, photoSize, photoSize, 10).lineWidth(1.5).strokeColor(accent).fillAndStroke('#F8FAFC', accent);
-      doc.fillColor('#94A3B8').font('Helvetica-Bold').fontSize(8).text('STAFF\nPHOTO', photoX, photoY + 27, {
-        width: photoSize,
-        align: 'center',
-      });
+      const photoRendered = this.tryRenderPhotoInBox(
+        doc,
+        ext.photoUrl || staff.photoUrl,
+        photoX,
+        photoY,
+        photoSize,
+        10,
+        accent,
+      );
+      if (!photoRendered) {
+        doc.roundedRect(photoX, photoY, photoSize, photoSize, 10).lineWidth(1.5).strokeColor(accent).fillAndStroke('#F8FAFC', accent);
+        doc.fillColor('#94A3B8').font('Helvetica-Bold').fontSize(8).text('STAFF\nPHOTO', photoX, photoY + 27, {
+          width: photoSize,
+          align: 'center',
+        });
+      }
 
       // Name & Role Pill
       doc.fillColor('#0F172A').font('Helvetica-Bold').fontSize(12.5).text(staffNameText, cardX + 14, photoY + photoSize + 10, {

@@ -398,7 +398,7 @@ export class StaffController {
   }
 
   @Endpoint('LEAVES_LIST')
-  @RequirePermission('leave.apply', 'leave.approve')
+  @RequirePermission('leave.apply', 'leave.approve', 'leave.view', 'staff.view')
   @Get('/leaves')
   async getLeaves(
     @CurrentUser() user: CurrentUserPayload,

@@ -1142,9 +1142,28 @@ describe('HR & Payroll RBAC, Permissions Catalog & Auxiliary Route Guards', () =
       expectForbidden(AcademicController, 'createDepartment', token);
       expectForbidden(BulkController, 'upload', token);
 
-      // Service-level leave scoping: sees only own leave, cannot apply/cancel for stf_alpha_2
+      // Service-level leave scoping: clerk with staff.view can read stf_alpha_2 leaves,
+      // while a self-service role without leave.approve/staff.view/leave.view stays scoped to own staffId.
+      // Cross-staff apply/cancel remains FORBIDDEN either way.
       const leavesUser = runGuards(StaffController, 'getLeaves', token);
-      const myLeaves = await staffController.getLeaves(leavesUser, { staffId: 'stf_alpha_2' });
+      const staffViewLeaves = await staffController.getLeaves(leavesUser, { staffId: 'stf_alpha_2' });
+      expect(staffViewLeaves.items.map((l: any) => l.staffId)).toEqual(['stf_alpha_2']);
+
+      const selfServiceRole = await rolesService.createRole(tenantAlpha, {
+        name: 'Self-Service Teacher Custom',
+        permissions: ['leave.apply', 'payroll.view'],
+      });
+      const selfToken = buildToken({
+        userId: 'usr_alpha_teacher',
+        tenantId: tenantAlpha,
+        roleId: selfServiceRole.id,
+        roleKey: selfServiceRole.key,
+        roleName: selfServiceRole.name,
+        permissions: selfServiceRole.permissions,
+        linkedStaffId: 'stf_alpha_1',
+      });
+      const selfLeavesUser = runGuards(StaffController, 'getLeaves', selfToken);
+      const myLeaves = await staffController.getLeaves(selfLeavesUser, { staffId: 'stf_alpha_2' });
       expect(myLeaves.items.map((l: any) => l.staffId)).toEqual(['stf_alpha_1']);
 
       const applyUser = runGuards(StaffController, 'applyLeave', token);

@@ -583,7 +583,7 @@ export class ExamsService {
       await this.assertStudentAccess(safeTenantId, actor, studentId);
     }
 
-    const { examId } = query;
+    const { examId } = query || {};
 
     const student = await this.prisma.saasStudent.findFirst({
       where: { id: studentId, tenantId: safeTenantId },
@@ -592,25 +592,70 @@ export class ExamsService {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
 
-    const exam = await this.prisma.saasExam.findFirst({
-      where: { id: examId, tenantId: safeTenantId },
-    });
-    if (!exam) {
-      throw new DomainError('NOT_FOUND', 'Exam not found');
+    let exam: any = null;
+    let preloadedStudentMarks: any[] | null = null;
+
+    if (examId) {
+      exam = await this.prisma.saasExam.findFirst({
+        where: { id: examId, tenantId: safeTenantId },
+      });
+      if (!exam) {
+        throw new DomainError('NOT_FOUND', 'Exam not found');
+      }
+    } else {
+      const [allExams, studentMarks] = await Promise.all([
+        this.prisma.saasExam.findMany({
+          where: { tenantId: safeTenantId },
+        }),
+        this.prisma.saasExamMarks.findMany({
+          where: { tenantId: safeTenantId, studentId },
+        }),
+      ]);
+      preloadedStudentMarks = studentMarks || [];
+
+      const published = (allExams || [])
+        .filter((e: any) => e.status === 'PUBLISHED' || Boolean(e.isPublished))
+        .sort((a: any, b: any) => {
+          const pubA = a.publishedAt ? new Date(a.publishedAt).getTime() : 0;
+          const pubB = b.publishedAt ? new Date(b.publishedAt).getTime() : 0;
+          if (pubB !== pubA) return pubB - pubA;
+          const endCmp = String(b.endDate || b.startDate || '').localeCompare(String(a.endDate || a.startDate || ''));
+          if (endCmp !== 0) return endCmp;
+          const crtA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+          const crtB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+          return crtB - crtA;
+        });
+
+      const classMatched = published.filter(
+        (e: any) =>
+          !Array.isArray(e.classIds) ||
+          e.classIds.length === 0 ||
+          e.classIds.includes(student.classId),
+      );
+      const candidates = classMatched.length > 0 ? classMatched : published;
+      const markedExamIds = new Set(preloadedStudentMarks.map((m: any) => m.examId));
+      exam = candidates.find((e: any) => markedExamIds.has(e.id)) || candidates[0] || null;
+
+      if (!exam) {
+        throw new DomainError('NOT_FOUND', 'No published exam found for this student');
+      }
     }
 
+    const resolvedExamId = exam.id;
     const actorRole = String(actor?.roleKey || '').toUpperCase();
     if ((actorRole === 'PARENT' || actorRole === 'STUDENT') && exam.status !== 'PUBLISHED' && !exam.isPublished) {
       throw new DomainError('FORBIDDEN', 'Report card is only accessible after exam results are published');
     }
 
     const papers = await this.prisma.saasExamPaper.findMany({
-      where: { tenantId: safeTenantId, examId, classId: student.classId },
+      where: { tenantId: safeTenantId, examId: resolvedExamId, classId: student.classId },
     });
 
-    const marks = await this.prisma.saasExamMarks.findMany({
-      where: { tenantId: safeTenantId, examId, studentId },
-    });
+    const marks = preloadedStudentMarks
+      ? preloadedStudentMarks.filter((m: any) => m.examId === resolvedExamId)
+      : await this.prisma.saasExamMarks.findMany({
+          where: { tenantId: safeTenantId, examId: resolvedExamId, studentId },
+        });
 
     const subjectRows: any[] = [];
     let totalMarks = 0;

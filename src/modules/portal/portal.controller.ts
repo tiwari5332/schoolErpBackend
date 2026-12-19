@@ -15,9 +15,11 @@ import { RequireRole } from '../../common/decorators/permissions.decorator';
 import {
   PortalLeaveApplySchema,
   PortalAttendanceQuerySchema,
+  PortalCalendarQuerySchema,
   PortalResultsQuerySchema,
   PortalLeaveApplyDto,
   PortalAttendanceQueryDto,
+  PortalCalendarQueryDto,
   PortalResultsQueryDto,
 } from './dto/portal.dto';
 import { DomainError } from '../../common/domain.error';
@@ -151,6 +153,16 @@ export class PortalController {
   ) {
     await this.portalService.assertStudentAccess(user.tenantId, user, studentId);
     return this.portalService.getExams(user.tenantId, studentId);
+  }
+
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER', 'PARENT', 'STUDENT')
+  @Get('/portal/calendar')
+  async getCalendar(
+    @CurrentUser() user: CurrentUserPayload,
+    @Query() query: unknown,
+  ) {
+    const queryDto = validate<PortalCalendarQueryDto>(PortalCalendarQuerySchema, query || {});
+    return this.portalService.getCalendar(user.tenantId, queryDto);
   }
 
   @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'TEACHER', 'PARENT', 'STUDENT')

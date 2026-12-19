@@ -10,8 +10,19 @@ import { DEFAULT_PERIODS } from '../timetable/timetable.service';
 import {
   PortalLeaveApplyDto,
   PortalAttendanceQueryDto,
+  PortalCalendarQueryDto,
   PortalResultsQueryDto,
 } from './dto/portal.dto';
+
+const PORTAL_VISIBLE_AUDIENCES = new Set([
+  'ALL',
+  'PARENTS',
+  'PARENT',
+  'STUDENTS',
+  'STUDENT',
+  'CLASS',
+  'SECTION',
+]);
 
 @Injectable()
 export class PortalService {
@@ -35,6 +46,213 @@ export class PortalService {
 
   private getCurrentMonthString(): string {
     return this.clock.now().toISOString().substring(0, 7);
+  }
+
+  private getMonthDateBounds(month: string): {
+    monthStart: string;
+    monthEnd: string;
+    days: string[];
+  } {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      throw new DomainError('VALIDATION_ERROR', 'month must be YYYY-MM');
+    }
+    const [yearStr, monStr] = month.split('-');
+    const yearNum = Number(yearStr);
+    const monNum = Number(monStr);
+    const lastDay = new Date(Date.UTC(yearNum, monNum, 0)).getUTCDate();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const monthStart = `${month}-01`;
+    const monthEnd = `${month}-${pad(lastDay)}`;
+    const days: string[] = [];
+    for (let d = 1; d <= lastDay; d++) {
+      days.push(`${month}-${pad(d)}`);
+    }
+    return { monthStart, monthEnd, days };
+  }
+
+  private isPortalVisibleCalendarEvent(evt: any): boolean {
+    const aud = String(evt?.audience || 'ALL').trim().toUpperCase();
+    return PORTAL_VISIBLE_AUDIENCES.has(aud);
+  }
+
+  private isCalendarHoliday(evt: any): boolean {
+    return Boolean(evt?.isHoliday) || String(evt?.type || '').trim().toUpperCase() === 'HOLIDAY';
+  }
+
+  private formatCalendarEvent(e: any) {
+    const isHoliday = this.isCalendarHoliday(e);
+    return {
+      id: e.id,
+      title: e.title,
+      type: e.type || (isHoliday ? 'HOLIDAY' : 'EVENT'),
+      startDate: e.startDate,
+      endDate: e.endDate || e.startDate,
+      allDay: Boolean(e.allDay ?? true),
+      startTime: e.startTime || null,
+      endTime: e.endTime || null,
+      description: e.description || '',
+      audience: e.audience || 'ALL',
+      isHoliday,
+      color: e.color || (isHoliday ? '#EF4444' : '#6366F1'),
+    };
+  }
+
+  private extractMonthHolidays(
+    events: any[],
+    tenantId: string,
+    days: string[],
+  ): { holidayDates: string[]; holidays: Record<string, string> } {
+    const holidays: Record<string, string> = {};
+    for (const evt of events || []) {
+      if (evt?.tenantId && evt.tenantId !== tenantId) continue;
+      if (!this.isPortalVisibleCalendarEvent(evt)) continue;
+      if (!this.isCalendarHoliday(evt)) continue;
+      const start = String(evt?.startDate || '').trim();
+      const end = String(evt?.endDate || start).trim();
+      if (!start) continue;
+      const title = String(evt?.title || 'Holiday').trim() || 'Holiday';
+      for (const d of days) {
+        if (d >= start && d <= end && !holidays[d]) {
+          holidays[d] = title;
+        }
+      }
+    }
+    return {
+      holidayDates: Object.keys(holidays).sort(),
+      holidays,
+    };
+  }
+
+  private formatStudentAddress(address: unknown, custom: Record<string, any>): string {
+    const raw = address ?? custom.permanentAddress ?? custom.address ?? null;
+    if (typeof raw === 'string') {
+      return raw.trim();
+    }
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const obj = raw as Record<string, any>;
+      return [
+        obj.line1,
+        obj.line2,
+        obj.street,
+        obj.area,
+        obj.city,
+        obj.state,
+        obj.pincode || obj.postalCode || obj.zip,
+        obj.country,
+      ]
+        .map((v) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : ''))
+        .filter(Boolean)
+        .join(', ');
+    }
+    return '';
+  }
+
+  private extractGuardians(
+    rawGuardians: unknown,
+    custom: Record<string, any>,
+  ): Array<{ name: string; relation: string; phone: string; email: string }> {
+    const list = Array.isArray(rawGuardians)
+      ? rawGuardians
+        .filter((g: any) => g && typeof g === 'object')
+        .map((g: any) => ({
+          name: String(g.name || '').trim(),
+          relation: String(g.relation || 'GUARDIAN').trim(),
+          phone: String(g.phone || '').trim(),
+          email: String(g.email || '').trim(),
+        }))
+        .filter((g) => Boolean(g.name || g.phone || g.email))
+      : [];
+
+    if (list.length === 0) {
+      if (custom.father && typeof custom.father === 'object') {
+        const f = custom.father as Record<string, any>;
+        if (f.name || f.phone || f.email) {
+          list.push({
+            name: String(f.name || '').trim(),
+            relation: 'FATHER',
+            phone: String(f.phone || '').trim(),
+            email: String(f.email || '').trim(),
+          });
+        }
+      }
+      if (custom.mother && typeof custom.mother === 'object') {
+        const m = custom.mother as Record<string, any>;
+        if (m.name || m.phone || m.email) {
+          list.push({
+            name: String(m.name || '').trim(),
+            relation: 'MOTHER',
+            phone: String(m.phone || '').trim(),
+            email: String(m.email || '').trim(),
+          });
+        }
+      }
+    }
+
+    return list;
+  }
+
+  private extractEmergencyContact(
+    custom: Record<string, any>,
+    rawGuardians: unknown,
+    mappedGuardians: Array<{ name: string; relation: string; phone: string; email: string }>,
+  ): string {
+    if (typeof custom.emergencyContact === 'string' && custom.emergencyContact.trim()) {
+      return custom.emergencyContact.trim();
+    }
+    if (custom.emergencyContact && typeof custom.emergencyContact === 'object' && !Array.isArray(custom.emergencyContact)) {
+      const ec = custom.emergencyContact as Record<string, any>;
+      const formatted = [ec.name, ec.phone]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+        .join(' • ');
+      if (formatted) return formatted;
+    }
+
+    const medical = custom.medical && typeof custom.medical === 'object' ? (custom.medical as Record<string, any>) : {};
+    const medEmergency = [medical.emergencyContactName, medical.emergencyContactPhone]
+      .map((v) => String(v || '').trim())
+      .filter(Boolean)
+      .join(' • ');
+    if (medEmergency) return medEmergency;
+
+    if (typeof custom.emergencyPhone === 'string' && custom.emergencyPhone.trim()) {
+      return custom.emergencyPhone.trim();
+    }
+
+    const rawList = Array.isArray(rawGuardians) ? rawGuardians : [];
+    const primaryRaw = rawList.find((g: any) => g?.isPrimary && g?.phone) || rawList.find((g: any) => g?.phone);
+    if (primaryRaw?.phone) {
+      return String(primaryRaw.phone).trim();
+    }
+    const firstMapped = mappedGuardians.find((g) => Boolean(g.phone));
+    return firstMapped?.phone || '';
+  }
+
+  private extractMedicalNotes(custom: Record<string, any>): string {
+    const parts: string[] = [];
+    if (typeof custom.medicalNotes === 'string' && custom.medicalNotes.trim()) {
+      parts.push(custom.medicalNotes.trim());
+    }
+    const m = custom.medical && typeof custom.medical === 'object' && !Array.isArray(custom.medical)
+      ? (custom.medical as Record<string, any>)
+      : null;
+    if (m) {
+      if (String(m.allergies || '').trim()) parts.push(`Allergies: ${String(m.allergies).trim()}`);
+      if (String(m.chronicConditions || '').trim()) parts.push(`Conditions: ${String(m.chronicConditions).trim()}`);
+      if (String(m.medications || '').trim()) parts.push(`Medications: ${String(m.medications).trim()}`);
+      const doc = [m.doctorName, m.doctorPhone]
+        .map((v) => String(v || '').trim())
+        .filter(Boolean)
+        .join(' ');
+      if (doc) parts.push(`Doctor: ${doc}`);
+      if (m.heightCm != null && String(m.heightCm).trim()) {
+        parts.push(`Height: ${String(m.heightCm).trim()} cm`);
+      }
+      if (m.weightKg != null && String(m.weightKg).trim()) {
+        parts.push(`Weight: ${String(m.weightKg).trim()} kg`);
+      }
+    }
+    return Array.from(new Set(parts)).join(' | ');
   }
 
   // ----------------------------------------------------
@@ -373,8 +591,9 @@ export class PortalService {
   // ----------------------------------------------------
 
   async getAttendance(tenantId: string, studentId: string, query: PortalAttendanceQueryDto) {
+    const safeTenantId = assertTenantId(tenantId);
     const student = await this.prisma.saasStudent.findFirst({
-      where: { id: studentId, tenantId },
+      where: { id: studentId, tenantId: safeTenantId },
     });
 
     if (!student) {
@@ -382,15 +601,31 @@ export class PortalService {
     }
 
     const month = query.month || this.getCurrentMonthString();
+    const { monthStart, monthEnd, days } = this.getMonthDateBounds(month);
 
-    const records = await this.prisma.saasStudentAttendance.findMany({
-      where: {
-        tenantId,
-        studentId,
-        date: { startsWith: month },
-      },
-      orderBy: { date: 'asc' },
-    });
+    const [records, calendarRows] = await Promise.all([
+      this.prisma.saasStudentAttendance.findMany({
+        where: {
+          tenantId: safeTenantId,
+          studentId,
+          date: { startsWith: month },
+        },
+        orderBy: { date: 'asc' },
+      }),
+      typeof this.prisma.calendarEvent?.findMany === 'function'
+        ? this.prisma.calendarEvent
+          .findMany({
+            where: {
+              tenantId: safeTenantId,
+              startDate: { lte: monthEnd },
+              endDate: { gte: monthStart },
+            },
+            orderBy: { startDate: 'asc' },
+            take: 200,
+          })
+          .catch(() => [])
+        : Promise.resolve([]),
+    ]);
 
     const marks: Record<string, string> = {};
     for (const rec of records) {
@@ -404,10 +639,90 @@ export class PortalService {
         ? Math.round((presentCount / totalMarked) * 1000) / 10
         : Number(student.attendancePercent || 0);
 
+    const { holidayDates, holidays } = this.extractMonthHolidays(
+      calendarRows || [],
+      safeTenantId,
+      days,
+    );
+
     return {
       month,
       marks,
       percent: computedPercent,
+      holidayDates,
+      holidays,
+    };
+  }
+
+  async getCalendar(tenantId: string, query: Partial<PortalCalendarQueryDto> = {}) {
+    const safeTenantId = assertTenantId(tenantId);
+    const month = query.month || this.getCurrentMonthString();
+    const daysCount = Math.min(180, Math.max(1, Number(query.days || 30)));
+    const { monthStart, monthEnd, days } = this.getMonthDateBounds(month);
+
+    const now = this.clock.now();
+    const today = now.toISOString().split('T')[0];
+    const maxUpcomingDate = new Date(now.getTime() + daysCount * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .split('T')[0];
+
+    const hasCalendar = typeof this.prisma.calendarEvent?.findMany === 'function';
+    const [rawMonthEvents, rawUpcomingEvents] = await Promise.all([
+      hasCalendar
+        ? this.prisma.calendarEvent
+          .findMany({
+            where: {
+              tenantId: safeTenantId,
+              startDate: { lte: monthEnd },
+              endDate: { gte: monthStart },
+            },
+            orderBy: { startDate: 'asc' },
+            take: 200,
+          })
+          .catch(() => [])
+        : Promise.resolve([]),
+      hasCalendar
+        ? this.prisma.calendarEvent
+          .findMany({
+            where: {
+              tenantId: safeTenantId,
+              startDate: { lte: maxUpcomingDate },
+              endDate: { gte: today },
+            },
+            orderBy: { startDate: 'asc' },
+            take: 200,
+          })
+          .catch(() => [])
+        : Promise.resolve([]),
+    ]);
+
+    const filterAndSort = (rows: any[], rangeStart: string, rangeEnd: string) =>
+      (rows || [])
+        .filter((e: any) => {
+          if (!e) return false;
+          if (e.tenantId && e.tenantId !== safeTenantId) return false;
+          if (!this.isPortalVisibleCalendarEvent(e)) return false;
+          const start = String(e.startDate || '').trim();
+          const end = String(e.endDate || start).trim();
+          return Boolean(start && start <= rangeEnd && end >= rangeStart);
+        })
+        .sort((a: any, b: any) => {
+          const cmpStart = String(a.startDate || '').localeCompare(String(b.startDate || ''));
+          if (cmpStart !== 0) return cmpStart;
+          const cmpEnd = String(a.endDate || '').localeCompare(String(b.endDate || ''));
+          if (cmpEnd !== 0) return cmpEnd;
+          return String(a.title || '').localeCompare(String(b.title || ''));
+        });
+
+    const monthEvents = filterAndSort(rawMonthEvents || [], monthStart, monthEnd);
+    const upcomingEvents = filterAndSort(rawUpcomingEvents || [], today, maxUpcomingDate);
+    const { holidayDates } = this.extractMonthHolidays(monthEvents, safeTenantId, days);
+
+    return {
+      month,
+      holidays: holidayDates,
+      events: monthEvents.map((e) => this.formatCalendarEvent(e)),
+      upcoming: upcomingEvents.map((e) => this.formatCalendarEvent(e)),
     };
   }
 
@@ -648,17 +963,31 @@ export class PortalService {
   }
 
   async getProfile(tenantId: string, studentId: string) {
+    const safeTenantId = assertTenantId(tenantId);
     const student = await this.prisma.saasStudent.findFirst({
-      where: { id: studentId, tenantId },
+      where: { id: studentId, tenantId: safeTenantId },
     });
     if (!student) {
       throw new DomainError('NOT_FOUND', 'Student not found');
     }
-    const teacher = await this.resolveSectionTeacher(tenantId, student.sectionId);
-    const custom = (student as any).extendedProfile && typeof (student as any).extendedProfile === 'object' ? (student as any).extendedProfile : {};
+    const teacher = await this.resolveSectionTeacher(safeTenantId, student.sectionId);
+    const custom =
+      (student as any).extendedProfile && typeof (student as any).extendedProfile === 'object'
+        ? ((student as any).extendedProfile as Record<string, any>)
+        : {};
+    const guardians = this.extractGuardians((student as any).guardians, custom);
+    const address = this.formatStudentAddress((student as any).address, custom);
+    const emergencyContact = this.extractEmergencyContact(
+      custom,
+      (student as any).guardians,
+      guardians,
+    );
+    const medicalNotes = this.extractMedicalNotes(custom);
+
     return {
       id: student.id,
       name: student.fullName,
+      gender: String((student as any).gender || ''),
       className: student.className,
       sectionName: student.sectionName,
       rollNo: student.rollNo || '',
@@ -667,6 +996,11 @@ export class PortalService {
       bloodGroup: student.bloodGroup || '',
       house: String(custom.house || ''),
       busRoute: String(custom.busRoute || ''),
+      photoUrl: (student as any).photoUrl ?? null,
+      address,
+      emergencyContact,
+      medicalNotes,
+      guardians,
       classTeacher: teacher?.fullName || String(custom.classTeacher || ''),
       teacherPhone: teacher?.phone || String(custom.teacherPhone || ''),
     };
@@ -739,7 +1073,7 @@ export class PortalService {
           body: `Leave requested for ${student.fullName}${classLabel} (${dto.fromDate} to ${dto.toDate}): ${dto.reason}`,
           type: 'LEAVE',
           link: '/leaves',
-        }).catch(() => {});
+        }).catch(() => { });
       }
     }
 
@@ -820,38 +1154,38 @@ export class PortalService {
     const [rawPeriods, rawEntries, todaySubs] = await Promise.all([
       typeof this.prisma.saasPeriod?.findMany === 'function'
         ? this.prisma.saasPeriod
-            .findMany({ where: { tenantId: safeTenantId }, orderBy: { order: 'asc' } })
-            .catch(() => [])
+          .findMany({ where: { tenantId: safeTenantId }, orderBy: { order: 'asc' } })
+          .catch(() => [])
         : Promise.resolve([]),
       student.classId && student.sectionId && typeof this.prisma.saasTimetableEntry?.findMany === 'function'
         ? this.prisma.saasTimetableEntry
-            .findMany({
-              where: {
-                tenantId: safeTenantId,
-                classId: student.classId,
-                sectionId: student.sectionId,
-              },
-              orderBy: [{ dayOfWeek: 'asc' }, { periodId: 'asc' }],
-            })
-            .catch(() => [])
+          .findMany({
+            where: {
+              tenantId: safeTenantId,
+              classId: student.classId,
+              sectionId: student.sectionId,
+            },
+            orderBy: [{ dayOfWeek: 'asc' }, { periodId: 'asc' }],
+          })
+          .catch(() => [])
         : Promise.resolve([]),
       typeof this.prisma.saasTimetableSubstitution?.findMany === 'function'
         ? this.prisma.saasTimetableSubstitution
-            .findMany({ where: { tenantId: safeTenantId, date: today } })
-            .catch(() => [])
+          .findMany({ where: { tenantId: safeTenantId, date: today } })
+          .catch(() => [])
         : Promise.resolve([]),
     ]);
 
     const periods =
       (rawPeriods || []).length > 0
         ? (rawPeriods as any[]).map((p) => ({
-            id: p.id,
-            name: p.name,
-            startTime: p.startTime,
-            endTime: p.endTime,
-            isBreak: Boolean(p.isBreak),
-            order: Number(p.order || 0),
-          }))
+          id: p.id,
+          name: p.name,
+          startTime: p.startTime,
+          endTime: p.endTime,
+          isBreak: Boolean(p.isBreak),
+          order: Number(p.order || 0),
+        }))
         : DEFAULT_PERIODS;
 
     const workingDays: number[] =
@@ -872,11 +1206,11 @@ export class PortalService {
     const subStaffRows =
       subTeacherIds.length > 0 && typeof this.prisma.saasStaff?.findMany === 'function'
         ? await this.prisma.saasStaff
-            .findMany({
-              where: { tenantId: safeTenantId, id: { in: Array.from(new Set(subTeacherIds)) } },
-              select: { id: true, fullName: true },
-            })
-            .catch(() => [])
+          .findMany({
+            where: { tenantId: safeTenantId, id: { in: Array.from(new Set(subTeacherIds)) } },
+            select: { id: true, fullName: true },
+          })
+          .catch(() => [])
         : [];
     const subStaffMap = new Map((subStaffRows || []).map((s: any) => [String(s.id), String(s.fullName || '')]));
 
@@ -929,16 +1263,16 @@ export class PortalService {
     const [allExams, classPapers] = await Promise.all([
       typeof this.prisma.saasExam?.findMany === 'function'
         ? this.prisma.saasExam
-            .findMany({ where: { tenantId: safeTenantId }, orderBy: { startDate: 'asc' } })
-            .catch(() => [])
+          .findMany({ where: { tenantId: safeTenantId }, orderBy: { startDate: 'asc' } })
+          .catch(() => [])
         : Promise.resolve([]),
       student.classId && typeof this.prisma.saasExamPaper?.findMany === 'function'
         ? this.prisma.saasExamPaper
-            .findMany({
-              where: { tenantId: safeTenantId, classId: student.classId },
-              orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
-            })
-            .catch(() => [])
+          .findMany({
+            where: { tenantId: safeTenantId, classId: student.classId },
+            orderBy: [{ date: 'asc' }, { startTime: 'asc' }],
+          })
+          .catch(() => [])
         : Promise.resolve([]),
     ]);
 
@@ -998,57 +1332,57 @@ export class PortalService {
     const [section, ttEntries, ssmRows, allStaff, allUsers, allSubjects] = await Promise.all([
       student.sectionId && typeof this.prisma.classSection?.findFirst === 'function'
         ? this.prisma.classSection
-            .findFirst({ where: { id: student.sectionId, tenantId: safeTenantId } })
-            .catch(() => null)
+          .findFirst({ where: { id: student.sectionId, tenantId: safeTenantId } })
+          .catch(() => null)
         : Promise.resolve(null),
       student.sectionId && typeof this.prisma.saasTimetableEntry?.findMany === 'function'
         ? this.prisma.saasTimetableEntry
-            .findMany({
-              where: {
-                tenantId: safeTenantId,
-                ...(student.classId ? { classId: student.classId } : {}),
-                sectionId: student.sectionId,
-              },
-            })
-            .catch(() => [])
+          .findMany({
+            where: {
+              tenantId: safeTenantId,
+              ...(student.classId ? { classId: student.classId } : {}),
+              sectionId: student.sectionId,
+            },
+          })
+          .catch(() => [])
         : Promise.resolve([]),
       student.sectionId && typeof this.prisma.$queryRawUnsafe === 'function'
         ? this.prisma
-            .$queryRawUnsafe<any[]>(
-              `SELECT m.teacher_id AS "teacherId", m.subject_id AS "subjectId", s.name AS "subjectName"
+          .$queryRawUnsafe<any[]>(
+            `SELECT m.teacher_id AS "teacherId", m.subject_id AS "subjectId", s.name AS "subjectName"
                FROM saas_section_subject_mappings m
                LEFT JOIN school_subjects s ON s.id = m.subject_id AND s.tenant_id = m.tenant_id
                WHERE m.tenant_id = $1 AND m.section_id = $2 AND m.teacher_id IS NOT NULL`,
-              safeTenantId,
-              student.sectionId,
-            )
-            .catch(() => [])
+            safeTenantId,
+            student.sectionId,
+          )
+          .catch(() => [])
         : Promise.resolve([]),
       typeof this.prisma.saasStaff?.findMany === 'function'
         ? this.prisma.saasStaff
-            .findMany({ where: { tenantId: safeTenantId } })
-            .catch(() => [])
+          .findMany({ where: { tenantId: safeTenantId } })
+          .catch(() => [])
         : Promise.resolve([]),
       typeof this.prisma.user?.findMany === 'function'
         ? this.prisma.user
-            .findMany({
-              where: { tenantId: safeTenantId },
-              select: {
-                id: true,
-                tenantId: true,
-                roleKey: true,
-                status: true,
-                email: true,
-                phone: true,
-                linkedStaffId: true,
-              },
-            })
-            .catch(() => [])
+          .findMany({
+            where: { tenantId: safeTenantId },
+            select: {
+              id: true,
+              tenantId: true,
+              roleKey: true,
+              status: true,
+              email: true,
+              phone: true,
+              linkedStaffId: true,
+            },
+          })
+          .catch(() => [])
         : Promise.resolve([]),
       typeof this.prisma.schoolSubject?.findMany === 'function'
         ? this.prisma.schoolSubject
-            .findMany({ where: { tenantId: safeTenantId }, select: { id: true, name: true } })
-            .catch(() => [])
+          .findMany({ where: { tenantId: safeTenantId }, select: { id: true, name: true } })
+          .catch(() => [])
         : Promise.resolve([]),
     ]);
 

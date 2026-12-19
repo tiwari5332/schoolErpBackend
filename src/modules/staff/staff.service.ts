@@ -55,9 +55,40 @@ const EXTENDED_PROFILE_KEYS = [
   'leaveTemplateId',
   'leaveConfig',
   'photoUrl',
+  'signatureImage',
   'achievements',
   'notes',
+  'statusReason',
+  'statusEffectiveDate',
 ] as const;
+
+const NULLABLE_EXTENDED_STRING_KEYS = new Set<string>([
+  'employeeType',
+  'reportingManager',
+  'workLocation',
+  'experienceYears',
+  'address',
+  'emergencyContact',
+  'bloodGroup',
+  'aadharNumber',
+  'panNumber',
+  'bankName',
+  'bankAccountNumber',
+  'ifscCode',
+  'esiNumber',
+  'pfNumber',
+  'uanNumber',
+  'startTime',
+  'endTime',
+  'salaryTemplate',
+  'leaveTemplate',
+  'leaveTemplateId',
+  'photoUrl',
+  'signatureImage',
+  'notes',
+  'statusReason',
+  'statusEffectiveDate',
+]);
 
 const DEFAULT_LEAVE_TEMPLATES = [
   {
@@ -667,7 +698,12 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     const ext: Record<string, any> = {};
     for (const key of EXTENDED_PROFILE_KEYS) {
       if (source[key] !== undefined) {
-        ext[key] = source[key];
+        const val = source[key];
+        if (NULLABLE_EXTENDED_STRING_KEYS.has(key) && (val === '' || val === null)) {
+          ext[key] = null;
+        } else {
+          ext[key] = val;
+        }
       }
     }
     return ext;
@@ -756,13 +792,19 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       salaryGrade: s.salaryGrade || null,
       roleId: s.roleId,
       status: s.status,
+      statusReason: ext.statusReason || null,
+      statusEffectiveDate: ext.statusEffectiveDate || null,
       photoUrl: ext.photoUrl || s.photoUrl || null,
+      signatureImage: ext.signatureImage || null,
       assignments: Array.isArray(s.assignments) ? s.assignments : [],
       userId: s.userId || null,
       employeeType: ext.employeeType || 'Full Time',
       reportingManager: ext.reportingManager || null,
       workLocation: ext.workLocation || null,
-      experienceYears: ext.experienceYears !== undefined && ext.experienceYears !== '' ? Number(ext.experienceYears) : null,
+      experienceYears:
+        ext.experienceYears !== undefined && ext.experienceYears !== null && ext.experienceYears !== ''
+          ? Number(ext.experienceYears)
+          : null,
       address: ext.address || null,
       emergencyContact: ext.emergencyContact || null,
       bloodGroup: ext.bloodGroup || null,
@@ -849,7 +891,143 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     };
   }
 
+  private buildSalaryHistoryEntry(
+    salaryConfig: {
+      effectiveFrom?: string;
+      payType?: string;
+      grossSalary: number;
+      totalDeductions: number;
+      netSalary: number;
+    },
+    templateName: string,
+  ) {
+    return {
+      effectiveFrom: salaryConfig.effectiveFrom,
+      templateName,
+      payType: salaryConfig.payType,
+      grossSalary: salaryConfig.grossSalary,
+      totalDeductions: salaryConfig.totalDeductions,
+      netSalary: salaryConfig.netSalary,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  private async resolveCurrentLeavePeriod(tenantId: string): Promise<{ periodStart: string; periodEnd: string }> {
+    const todayStr = this.clock.today();
+    const currentYear = todayStr.slice(0, 4);
+    if (typeof this.prisma.saasAcademicSession?.findFirst === 'function') {
+      const activeSession = await this.prisma.saasAcademicSession
+        .findFirst({ where: { tenantId, isActive: true } })
+        .catch(() => null);
+      if (
+        activeSession?.startDate &&
+        activeSession?.endDate &&
+        todayStr >= activeSession.startDate &&
+        todayStr <= activeSession.endDate
+      ) {
+        return { periodStart: activeSession.startDate, periodEnd: activeSession.endDate };
+      }
+    }
+    return { periodStart: `${currentYear}-01-01`, periodEnd: `${currentYear}-12-31` };
+  }
+
+  private computeApprovedLeaveDaysInPeriod(leave: any, periodStart: string, periodEnd: string): number {
+    const fromDate = leave?.fromDate ? String(leave.fromDate).slice(0, 10) : '';
+    const toDate = leave?.toDate ? String(leave.toDate).slice(0, 10) : fromDate;
+
+    if (fromDate && toDate) {
+      if (fromDate > periodEnd || toDate < periodStart) {
+        return 0;
+      }
+      if (leave?.halfDay) {
+        return 0.5;
+      }
+      if (fromDate >= periodStart && toDate <= periodEnd) {
+        return Number(leave?.days || 1);
+      }
+      const clampedStart = fromDate > periodStart ? fromDate : periodStart;
+      const clampedEnd = toDate < periodEnd ? toDate : periodEnd;
+      const startMs = new Date(`${clampedStart}T00:00:00Z`).getTime();
+      const endMs = new Date(`${clampedEnd}T00:00:00Z`).getTime();
+      if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) {
+        return 0;
+      }
+      return Math.floor((endMs - startMs) / (1000 * 60 * 60 * 24)) + 1;
+    }
+
+    return leave?.halfDay ? 0.5 : Number(leave?.days || 1);
+  }
+
+  private async buildStaffLeaveBalance(
+    tenantId: string,
+    ext: Record<string, any>,
+    settings: any,
+    approvedLeaves: any[],
+    periodStart: string,
+    periodEnd: string,
+  ): Promise<Array<{ type: string; total: number; used: number }>> {
+    const usedByType = new Map<string, number>();
+    for (const l of approvedLeaves || []) {
+      const daysUsed = this.computeApprovedLeaveDaysInPeriod(l, periodStart, periodEnd);
+      if (daysUsed <= 0) continue;
+      const leaveType = String(l.type || 'CASUAL').toUpperCase();
+      usedByType.set(leaveType, Number(((usedByType.get(leaveType) || 0) + daysUsed).toFixed(1)));
+    }
+
+    const quotaMap = new Map<string, number>(
+      (settings?.leaveTypes || []).map((lt: any) => [String(lt.id || '').toUpperCase(), Number(lt.daysPerYear || 0)]),
+    );
+    let activeLeaveTemplateQuotas: any[] | null = Array.isArray(ext?.leaveConfig?.quotas)
+      ? ext.leaveConfig.quotas
+      : null;
+    if (!activeLeaveTemplateQuotas && (ext?.leaveTemplateId || ext?.leaveTemplate)) {
+      const lTemplates = await this.getLeaveTemplates(tenantId);
+      const matched = lTemplates.find(
+        (t) => t.id === ext.leaveTemplateId || t.name.toLowerCase() === String(ext.leaveTemplate || '').toLowerCase(),
+      );
+      if (matched) activeLeaveTemplateQuotas = matched.quotas;
+    }
+    if (Array.isArray(activeLeaveTemplateQuotas)) {
+      for (const q of activeLeaveTemplateQuotas) {
+        quotaMap.set(String(q.type || '').toUpperCase(), Number(q.daysPerYear || 0));
+      }
+    }
+
+    const defaultTotals: Record<string, number> = {
+      CASUAL: 12,
+      SICK: 10,
+      EARNED: 15,
+      MATERNITY: 0,
+      OTHER: 0,
+      UNPAID: 0,
+    };
+
+    const orderedTypes = ['CASUAL', 'SICK', 'EARNED', 'MATERNITY', 'OTHER', 'UNPAID'];
+    for (const key of quotaMap.keys()) {
+      if (key && !orderedTypes.includes(key)) orderedTypes.push(key);
+    }
+    for (const key of usedByType.keys()) {
+      if (key && !orderedTypes.includes(key)) orderedTypes.push(key);
+    }
+
+    const balances: Array<{ type: string; total: number; used: number }> = [];
+    for (const type of orderedTypes) {
+      const used = usedByType.get(type) ?? 0;
+      const alwaysShow = type === 'CASUAL' || type === 'SICK';
+      if (!alwaysShow && !quotaMap.has(type) && used <= 0) {
+        continue;
+      }
+      balances.push({
+        type,
+        total: quotaMap.get(type) ?? defaultTotals[type] ?? 0,
+        used,
+      });
+    }
+    return balances;
+  }
+
   private formatLeave(l: any) {
+    const halfDay = Boolean(l.halfDay);
     return {
       id: l.id,
       staffId: l.staffId,
@@ -857,7 +1035,8 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       type: l.type,
       fromDate: l.fromDate,
       toDate: l.toDate,
-      days: l.days,
+      days: halfDay ? 0.5 : Number(l.days ?? 1),
+      halfDay,
       reason: l.reason,
       status: l.status,
       decidedBy: l.decidedBy || null,
@@ -945,10 +1124,14 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
 
     const enrichedAssignments = await this.resolveAndEnrichAssignments(tenantId, dto.assignments || []);
     const fullName = `${dto.firstName} ${dto.lastName}`.trim();
+    const initialStatus = dto.status || 'ACTIVE';
+    const linkedUserStatus =
+      initialStatus === 'RESIGNED' || initialStatus === 'TERMINATED' ? 'INACTIVE' : 'ACTIVE';
+    const cleanEmail = dto.email && dto.email.trim() ? dto.email.trim() : null;
     const shouldProvisionLogin = Boolean(
-      (dto.createLogin !== false && dto.email) || (dto.createLogin === true && dto.phone),
+      (dto.createLogin !== false && cleanEmail) || (dto.createLogin === true && dto.phone),
     );
-    const loginEmail = dto.email || `${employeeCode.toLowerCase()}@staff.local`;
+    const loginEmail = cleanEmail || `${employeeCode.toLowerCase()}@staff.local`;
 
     let existingUser: any = null;
     if (shouldProvisionLogin) {
@@ -1001,7 +1184,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
               roleId: resolvedRole.id,
               roleKey: resolvedRole.key,
               roleName: resolvedRole.name,
-              status: 'ACTIVE',
+              status: linkedUserStatus,
               mustChangePassword: true,
               linkedStaffId: staffId,
             },
@@ -1016,7 +1199,9 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
               roleKey: resolvedRole.key,
               roleName: resolvedRole.name,
               linkedStaffId: staffId,
-              ...(passwordHash ? { passwordHash, mustChangePassword: true, status: 'ACTIVE' } : {}),
+              ...(passwordHash
+                ? { passwordHash, mustChangePassword: true, status: linkedUserStatus }
+                : { status: linkedUserStatus }),
             },
           });
         }
@@ -1032,7 +1217,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
           fullName,
           gender: dto.gender,
           dob: dto.dob,
-          email: dto.email || null,
+          email: cleanEmail,
           phone: dto.phone,
           designation: dto.designation,
           department: dto.department,
@@ -1041,7 +1226,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
           salaryGrade: dto.salaryGrade || null,
           photoUrl: dto.photoUrl || null,
           roleId: resolvedRoleId,
-          status: 'ACTIVE',
+          status: initialStatus,
           assignments: enrichedAssignments,
           userId,
         },
@@ -1060,15 +1245,10 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
         extPatch.salaryTemplate = computed.salaryConfig.templateName;
       }
       extPatch.salaryHistory = [
-        {
-          effectiveFrom: computed.salaryConfig.effectiveFrom,
-          templateName: computed.salaryConfig.templateName || 'Custom Structure',
-          payType: computed.salaryConfig.payType,
-          grossSalary: computed.salaryConfig.grossSalary,
-          totalDeductions: computed.salaryConfig.totalDeductions,
-          netSalary: computed.salaryConfig.netSalary,
-          updatedAt: new Date().toISOString(),
-        },
+        this.buildSalaryHistoryEntry(
+          computed.salaryConfig,
+          computed.salaryConfig.templateName || 'Custom Structure',
+        ),
       ];
       try {
         await this.prisma.saasStaff.update({
@@ -1092,17 +1272,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
         });
         extPatch.salaryConfig = computed.salaryConfig;
         extPatch.salaryTemplate = matched.name;
-        extPatch.salaryHistory = [
-          {
-            effectiveFrom: computed.salaryConfig.effectiveFrom,
-            templateName: matched.name,
-            payType: matched.payType,
-            grossSalary: computed.salaryConfig.grossSalary,
-            totalDeductions: computed.salaryConfig.totalDeductions,
-            netSalary: computed.salaryConfig.netSalary,
-            updatedAt: new Date().toISOString(),
-          },
-        ];
+        extPatch.salaryHistory = [this.buildSalaryHistoryEntry(computed.salaryConfig, matched.name)];
         try {
           await this.prisma.saasStaff.update({
             where: { id: staffId },
@@ -1127,14 +1297,14 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     }
     const savedExt = Object.keys(extPatch).length > 0 ? await this.upsertExtendedProfile(tenantId, staffId, extPatch) : {};
 
-    if (this.mailService && dto.createLogin !== false && dto.email && tempPassword) {
+    if (this.mailService && dto.createLogin !== false && cleanEmail && tempPassword && linkedUserStatus === 'ACTIVE') {
       const frontendUrl = process.env.FRONTEND_URL || process.env.APP_URL || 'http://localhost:5173';
       const slugParam = tenant?.slug ? `slug=${encodeURIComponent(tenant.slug)}&` : '';
-      const loginUrl = `${frontendUrl}/login?${slugParam}email=${encodeURIComponent(dto.email)}`;
+      const loginUrl = `${frontendUrl}/login?${slugParam}email=${encodeURIComponent(cleanEmail)}`;
 
       this.mailService
         .sendPortalInvitationEmail({
-          toEmail: dto.email,
+          toEmail: cleanEmail,
           userName: fullName,
           schoolName: tenant?.name || 'School Administration',
           roleName: resolvedRole.name,
@@ -1145,7 +1315,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
           tenantId,
         })
         .catch((err) => {
-          this.logger.error(`Failed to send staff invitation email to ${dto.email}: ${err.message}`);
+          this.logger.error(`Failed to send staff invitation email to ${cleanEmail}: ${err.message}`);
         });
     }
 
@@ -1161,46 +1331,54 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       throw new DomainError('NOT_FOUND', 'Staff member not found');
     }
 
+    const { periodStart, periodEnd } = await this.resolveCurrentLeavePeriod(tenantId);
     const [attRecords, approvedLeaves, ext, settings] = await Promise.all([
       this.prisma.saasStaffAttendance?.findMany({
         where: { tenantId, staffId },
         select: { status: true },
       }) ?? Promise.resolve([]),
       this.prisma.saasLeave?.findMany({
-        where: { tenantId, staffId, status: 'APPROVED' },
-        select: { type: true, days: true },
+        where: {
+          tenantId,
+          staffId,
+          status: 'APPROVED',
+          fromDate: { lte: periodEnd },
+          toDate: { gte: periodStart },
+        },
+        select: { type: true, days: true, halfDay: true, fromDate: true, toDate: true },
       }) ?? Promise.resolve([]),
       this.getExtendedProfile(tenantId, staffId),
       this.getStaffSettings(tenantId),
     ]);
 
     const hasAttModel = Boolean(this.prisma.saasStaffAttendance?.findMany);
-    const present = hasAttModel
-      ? attRecords.filter((a) => a.status === 'PRESENT' || a.status === 'HALF_DAY').length
-      : 20;
-    const absent = hasAttModel ? attRecords.filter((a) => a.status === 'ABSENT').length : 1;
-    const leave = hasAttModel ? attRecords.filter((a) => a.status === 'ON_LEAVE').length : 2;
-    const totalAtt = attRecords.length;
-    const percent = !hasAttModel ? 95 : totalAtt > 0 ? Math.round((present / totalAtt) * 100) : 100;
+    let present = 20;
+    let absent = 1;
+    let leave = 2;
+    let late = 0;
+    let halfDay = 0;
+    let percent = 95;
 
-    const usedCasual = approvedLeaves.filter((l) => l.type === 'CASUAL').reduce((s, l) => s + Number(l.days || 1), 0);
-    const usedSick = approvedLeaves.filter((l) => l.type === 'SICK').reduce((s, l) => s + Number(l.days || 1), 0);
-    const usedEarned = approvedLeaves.filter((l) => l.type === 'EARNED').reduce((s, l) => s + Number(l.days || 1), 0);
+    if (hasAttModel) {
+      const fullPresent = attRecords.filter((a) => a.status === 'PRESENT').length;
+      late = attRecords.filter((a) => a.status === 'LATE').length;
+      halfDay = attRecords.filter((a) => a.status === 'HALF_DAY').length;
+      absent = attRecords.filter((a) => a.status === 'ABSENT').length;
+      leave = attRecords.filter((a) => a.status === 'ON_LEAVE').length;
+      const totalAtt = attRecords.length;
+      const effectivePresent = fullPresent + late + 0.5 * halfDay;
+      present = Number(effectivePresent.toFixed(1));
+      percent = totalAtt > 0 ? Math.round((effectivePresent / totalAtt) * 100) : 0;
+    }
 
-    const quotaMap = new Map<string, number>((settings.leaveTypes || []).map((lt: any) => [lt.id, Number(lt.daysPerYear || 0)]));
-    let activeLeaveTemplateQuotas: any[] | null = Array.isArray(ext?.leaveConfig?.quotas) ? ext.leaveConfig.quotas : null;
-    if (!activeLeaveTemplateQuotas && (ext?.leaveTemplateId || ext?.leaveTemplate)) {
-      const lTemplates = await this.getLeaveTemplates(tenantId);
-      const matched = lTemplates.find(
-        (t) => t.id === ext.leaveTemplateId || t.name.toLowerCase() === String(ext.leaveTemplate || '').toLowerCase(),
-      );
-      if (matched) activeLeaveTemplateQuotas = matched.quotas;
-    }
-    if (Array.isArray(activeLeaveTemplateQuotas)) {
-      for (const q of activeLeaveTemplateQuotas) {
-        quotaMap.set(q.type, Number(q.daysPerYear || 0));
-      }
-    }
+    const leaveBalance = await this.buildStaffLeaveBalance(
+      tenantId,
+      ext,
+      settings,
+      approvedLeaves,
+      periodStart,
+      periodEnd,
+    );
 
     return {
       staff: this.formatStaff(staff, ext),
@@ -1208,15 +1386,11 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
         present,
         absent,
         leave,
+        late,
+        halfDay,
         percent,
       },
-      leaveBalance: [
-        { type: 'CASUAL', total: quotaMap.get('CASUAL') ?? 12, used: usedCasual },
-        { type: 'SICK', total: quotaMap.get('SICK') ?? 10, used: usedSick },
-        ...(quotaMap.has('EARNED') || usedEarned > 0
-          ? [{ type: 'EARNED', total: quotaMap.get('EARNED') ?? 15, used: usedEarned }]
-          : []),
-      ],
+      leaveBalance,
     };
   }
 
@@ -1239,7 +1413,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     }
     if (dto.gender) updateData.gender = dto.gender;
     if (dto.dob) updateData.dob = dto.dob;
-    if (dto.email !== undefined) updateData.email = dto.email || null;
+    if (dto.email !== undefined) updateData.email = dto.email && dto.email.trim() ? dto.email.trim() : null;
     if (dto.designation) updateData.designation = dto.designation;
     if (dto.department) updateData.department = dto.department;
     if (dto.joiningDate) updateData.joiningDate = dto.joiningDate;
@@ -1247,6 +1421,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     if (dto.phone) updateData.phone = dto.phone;
     if (dto.salaryGrade !== undefined) updateData.salaryGrade = dto.salaryGrade;
     if (dto.photoUrl !== undefined) updateData.photoUrl = dto.photoUrl || null;
+    if (dto.status !== undefined) updateData.status = dto.status;
 
     let resolvedRole: { id: string; key: string; name: string } | null = null;
     if (dto.roleId || dto.roleKey || dto.roleName) {
@@ -1275,26 +1450,77 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
         extPatch.leaveTemplate = matchedLeave.name;
         extPatch.leaveConfig = matchedLeave;
       }
+    } else if (
+      dto.leaveTemplateId === null ||
+      dto.leaveTemplateId === '' ||
+      dto.leaveTemplate === null ||
+      dto.leaveTemplate === ''
+    ) {
+      extPatch.leaveTemplateId = null;
+      extPatch.leaveTemplate = null;
+      extPatch.leaveConfig = null;
     }
+
     if (extPatch.salaryConfig) {
       const computed = this.computeSalarySummary(extPatch.salaryConfig);
       extPatch.salaryConfig = computed.salaryConfig;
-      extPatch.salaryTemplate = computed.salaryConfig.templateName || existingExt.salaryTemplate || null;
+      extPatch.salaryTemplate =
+        computed.salaryConfig.templateName ||
+        (extPatch.salaryTemplate !== undefined ? extPatch.salaryTemplate : existingExt.salaryTemplate) ||
+        null;
       const prevHistory = Array.isArray(existingExt.salaryHistory) ? existingExt.salaryHistory : [];
       extPatch.salaryHistory = [
-        {
-          effectiveFrom: computed.salaryConfig.effectiveFrom,
-          templateName: computed.salaryConfig.templateName || 'Custom Structure',
-          payType: computed.salaryConfig.payType,
-          grossSalary: computed.salaryConfig.grossSalary,
-          totalDeductions: computed.salaryConfig.totalDeductions,
-          netSalary: computed.salaryConfig.netSalary,
-          updatedAt: new Date().toISOString(),
-        },
+        this.buildSalaryHistoryEntry(
+          computed.salaryConfig,
+          computed.salaryConfig.templateName || 'Custom Structure',
+        ),
         ...prevHistory,
       ].slice(0, 20);
       if (updateData.salaryGrade === undefined) {
         updateData.salaryGrade = computed.compactGrade;
+      }
+    } else if (dto.salaryConfig === null || extPatch.salaryTemplate === null) {
+      extPatch.salaryTemplate = null;
+      extPatch.salaryConfig = null;
+      if (updateData.salaryGrade === undefined && existingExt.salaryConfig) {
+        updateData.salaryGrade = null;
+      }
+    } else if (extPatch.salaryTemplate) {
+      const templates = await this.getSalaryTemplates(tenantId);
+      const matched = templates.find(
+        (t) =>
+          t.id === extPatch.salaryTemplate ||
+          t.name.toLowerCase() === String(extPatch.salaryTemplate).toLowerCase(),
+      );
+      if (matched) {
+        const prevCfg = existingExt.salaryConfig;
+        const sameTemplateUnchanged =
+          Boolean(prevCfg) &&
+          (prevCfg.templateId === matched.id ||
+            String(prevCfg.templateName || '').toLowerCase() === matched.name.toLowerCase()) &&
+          Number(prevCfg.baseAmount || 0) === Number(matched.baseAmount || 0) &&
+          Array.isArray(prevCfg.components) &&
+          prevCfg.components.length === (Array.isArray(matched.components) ? matched.components.length : 0);
+
+        extPatch.salaryTemplate = matched.name;
+        if (!sameTemplateUnchanged) {
+          const computed = this.computeSalarySummary({
+            templateId: matched.id,
+            templateName: matched.name,
+            payType: matched.payType,
+            baseAmount: matched.baseAmount,
+            components: matched.components,
+          });
+          extPatch.salaryConfig = computed.salaryConfig;
+          const prevHistory = Array.isArray(existingExt.salaryHistory) ? existingExt.salaryHistory : [];
+          extPatch.salaryHistory = [
+            this.buildSalaryHistoryEntry(computed.salaryConfig, matched.name),
+            ...prevHistory,
+          ].slice(0, 20);
+          if (updateData.salaryGrade === undefined) {
+            updateData.salaryGrade = computed.compactGrade;
+          }
+        }
       }
     }
 
@@ -1310,15 +1536,25 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       if (existing.userId) {
         const userSync: any = {};
         if (updateData.fullName) userSync.name = updateData.fullName;
-        if (dto.email) userSync.email = dto.email;
+        if (dto.email && dto.email.trim()) userSync.email = dto.email.trim();
         if (dto.phone) userSync.phone = dto.phone;
         if (resolvedRole) {
           userSync.roleId = resolvedRole.id;
           userSync.roleKey = resolvedRole.key;
           userSync.roleName = resolvedRole.name;
         }
+        if (dto.status === 'RESIGNED' || dto.status === 'TERMINATED') {
+          userSync.status = 'INACTIVE';
+        } else if (dto.status === 'ACTIVE' || dto.status === 'ON_LEAVE') {
+          userSync.status = 'ACTIVE';
+        }
         if (Object.keys(userSync).length > 0 && tx.user?.update) {
           await tx.user.update({ where: { id: existing.userId }, data: userSync }).catch(() => {});
+        }
+        if ((dto.status === 'RESIGNED' || dto.status === 'TERMINATED') && tx.refreshToken?.updateMany) {
+          await tx.refreshToken
+            .updateMany({ where: { userId: existing.userId, isRevoked: false }, data: { isRevoked: true } })
+            .catch(() => {});
         }
       }
 
@@ -1375,7 +1611,19 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
         .catch(() => {});
     }
 
-    return this.formatStaff(updated);
+    let ext = await this.getExtendedProfile(tenantId, staffId);
+    const statusPatch: Record<string, any> = {};
+    if (dto.reason !== undefined) {
+      statusPatch.statusReason = dto.reason?.trim() || null;
+    }
+    if (dto.effectiveDate !== undefined) {
+      statusPatch.statusEffectiveDate = dto.effectiveDate?.trim() || null;
+    }
+    if (Object.keys(statusPatch).length > 0) {
+      ext = await this.upsertExtendedProfile(tenantId, staffId, statusPatch);
+    }
+
+    return this.formatStaff(updated, ext);
   }
 
   async deleteStaff(tenantId: string, staffId: string) {
@@ -1539,7 +1787,7 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
     if (actor?.userId) {
       const canViewAll = this.hasActorPermission(
         actor,
-        ['leave.approve'],
+        ['leave.approve', 'leave.view', 'staff.view'],
         ['PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL'],
       );
       if (!canViewAll) {
@@ -2889,42 +3137,31 @@ export class StaffService implements OnModuleInit, OnModuleDestroy {
       };
     }
 
+    const { periodStart, periodEnd } = await this.resolveCurrentLeavePeriod(tenantId);
     const [approvedLeaves, ext, settings, classes] = await Promise.all([
       this.prisma.saasLeave?.findMany({
-        where: { tenantId, staffId: staff.id, status: 'APPROVED' },
-        select: { type: true, days: true },
+        where: {
+          tenantId,
+          staffId: staff.id,
+          status: 'APPROVED',
+          fromDate: { lte: periodEnd },
+          toDate: { gte: periodStart },
+        },
+        select: { type: true, days: true, halfDay: true, fromDate: true, toDate: true },
       }) ?? Promise.resolve([]),
       this.getExtendedProfile(tenantId, staff.id),
       this.getStaffSettings(tenantId),
       this.buildLiveStaffClasses(tenantId, staff),
     ]);
 
-    const usedCasual = approvedLeaves.filter((l) => l.type === 'CASUAL').reduce((s, l) => s + Number(l.days || 1), 0);
-    const usedSick = approvedLeaves.filter((l) => l.type === 'SICK').reduce((s, l) => s + Number(l.days || 1), 0);
-    const usedEarned = approvedLeaves.filter((l) => l.type === 'EARNED').reduce((s, l) => s + Number(l.days || 1), 0);
-
-    const quotaMap = new Map<string, number>((settings.leaveTypes || []).map((lt: any) => [lt.id, Number(lt.daysPerYear || 0)]));
-    let activeLeaveTemplateQuotas: any[] | null = Array.isArray(ext?.leaveConfig?.quotas) ? ext.leaveConfig.quotas : null;
-    if (!activeLeaveTemplateQuotas && (ext?.leaveTemplateId || ext?.leaveTemplate)) {
-      const lTemplates = await this.getLeaveTemplates(tenantId);
-      const matched = lTemplates.find(
-        (t) => t.id === ext.leaveTemplateId || t.name.toLowerCase() === String(ext.leaveTemplate || '').toLowerCase(),
-      );
-      if (matched) activeLeaveTemplateQuotas = matched.quotas;
-    }
-    if (Array.isArray(activeLeaveTemplateQuotas)) {
-      for (const q of activeLeaveTemplateQuotas) {
-        quotaMap.set(q.type, Number(q.daysPerYear || 0));
-      }
-    }
-
-    const leaveBalance = [
-      { type: 'CASUAL', total: quotaMap.get('CASUAL') ?? 12, used: usedCasual },
-      { type: 'SICK', total: quotaMap.get('SICK') ?? 10, used: usedSick },
-      ...(quotaMap.has('EARNED') || usedEarned > 0
-        ? [{ type: 'EARNED', total: quotaMap.get('EARNED') ?? 15, used: usedEarned }]
-        : []),
-    ];
+    const leaveBalance = await this.buildStaffLeaveBalance(
+      tenantId,
+      ext,
+      settings,
+      approvedLeaves,
+      periodStart,
+      periodEnd,
+    );
 
     const balMap = new Map<string, number>();
     for (const b of leaveBalance) {

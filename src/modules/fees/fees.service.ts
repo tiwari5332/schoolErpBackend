@@ -1872,7 +1872,7 @@ export class FeesService {
     const collectRes = await this.collectFee(safeTenantId, userId, {
       studentId: dto.studentId,
       amount: dto.amount,
-      mode: 'UPI',
+      mode: dto.mode || 'UPI',
       reference: dto.paymentId,
       ...(lineAllocations ? { lineAllocations } : {}),
     });

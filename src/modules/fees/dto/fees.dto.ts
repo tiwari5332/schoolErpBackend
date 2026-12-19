@@ -161,6 +161,7 @@ export const FeeOnlineConfirmSchema = z.object({
   orderId: z.string().min(1, 'orderId is required'),
   paymentId: z.string().min(1, 'paymentId is required'),
   signature: z.string().optional(),
+  mode: z.enum(['UPI', 'CARD', 'NET_BANKING']).optional(),
   studentId: z.string().min(1, 'studentId is required'),
   amount: z.coerce.number().positive('amount must be positive'),
   lineIds: z.array(z.string()).optional(),

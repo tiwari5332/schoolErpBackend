@@ -214,7 +214,7 @@ export class ExamsController {
     @Query() query: unknown,
   ) {
     await this.examsService.assertStudentAccess(user.tenantId, user, studentId);
-    const queryDto = validate<ReportCardGetQueryDto>(ReportCardGetQuerySchema, query);
+    const queryDto = validate<ReportCardGetQueryDto>(ReportCardGetQuerySchema, query || {});
     return this.examsService.getStudentReportCard(user.tenantId, studentId, queryDto, user);
   }
 

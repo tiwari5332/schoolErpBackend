@@ -15,10 +15,26 @@ export const PortalLeaveApplySchema = z
 export type PortalLeaveApplyDto = z.infer<typeof PortalLeaveApplySchema>;
 
 export const PortalAttendanceQuerySchema = z.object({
-  month: z.string().regex(/^\d{4}-\d{2}$/, 'Must be YYYY-MM').optional(),
+  month: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Must be YYYY-MM').optional(),
+  ),
 });
 
 export type PortalAttendanceQueryDto = z.infer<typeof PortalAttendanceQuerySchema>;
+
+export const PortalCalendarQuerySchema = z.object({
+  month: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, 'Must be YYYY-MM').optional(),
+  ),
+  days: z.preprocess(
+    (v) => (typeof v === 'string' && v.trim() === '' ? undefined : v),
+    z.coerce.number().int().min(1).max(180).optional().default(30),
+  ),
+});
+
+export type PortalCalendarQueryDto = z.infer<typeof PortalCalendarQuerySchema>;
 
 export const PortalResultsQuerySchema = z.object({
   examId: z.preprocess(

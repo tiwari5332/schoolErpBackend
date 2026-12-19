@@ -3,6 +3,7 @@ import { PrismaService } from '../../infra/db/prisma.service';
 import { IdGenerator } from '../../common/id.generator';
 import { Clock } from '../../common/clock';
 import { createPaginationMeta } from '../../common/pagination.util';
+import { assertTenantId } from '../../common/tenant-guard.util';
 import { ReportDataRunDto, ReportExportJobDto } from './dto/reports.dto';
 
 export const REPORT_CATALOG_ITEMS = [
@@ -32,6 +33,7 @@ export class ReportsService {
   }
 
   async runReport(tenantId: string, reportKey: string, dto: ReportDataRunDto) {
+    assertTenantId(tenantId);
     const page = dto.page || 1;
     const pageSize = dto.pageSize || 100;
     const skip = (page - 1) * pageSize;
@@ -265,12 +267,18 @@ export class ReportsService {
           max: prev.max + Number(p?.maxMarks || 100),
         });
       }
-      const allEntries = Array.from(studentTotals.entries());
+      const allEntries = Array.from(studentTotals.entries()).sort(([, a], [, b]) => {
+        const pctA = a.max > 0 ? a.got / a.max : 0;
+        const pctB = b.max > 0 ? b.got / b.max : 0;
+        return pctB - pctA || b.got - a.got;
+      });
       const pagedEntries = allEntries.slice(skip, skip + pageSize);
       const rows = pagedEntries.map(([sid, tot], idx) => {
         const st = studentMap.get(sid);
         const pct = tot.max > 0 ? Math.round((tot.got / tot.max) * 100) : 0;
         return {
+          studentId: st?.id || sid,
+          admissionNo: st?.admissionNo || null,
           rollNo: st?.rollNo || '-',
           studentName: st?.fullName || sid,
           classSection: st ? `${st.className} - ${st.sectionName}` : '—',

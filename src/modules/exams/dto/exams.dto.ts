@@ -85,7 +85,7 @@ export const ExamResultsQuerySchema = z.object({
 export type ExamResultsQueryDto = z.infer<typeof ExamResultsQuerySchema>;
 
 export const ReportCardGetQuerySchema = z.object({
-  examId: z.string().min(1, 'examId is required'),
+  examId: z.string().trim().min(1).optional(),
 });
 
 export type ReportCardGetQueryDto = z.infer<typeof ReportCardGetQuerySchema>;

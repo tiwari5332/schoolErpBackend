@@ -207,6 +207,10 @@ function createPortalUpgradeMockDb() {
       admissionNo: 'ADM-001',
       rollNo: '01',
       fullName: 'Aarav Sharma',
+      gender: 'MALE',
+      dob: '2013-05-10',
+      bloodGroup: 'O+',
+      photoUrl: 'https://cdn.sunrise.edu/photos/aarav.jpg',
       classId: 'cls_8',
       className: 'Grade 8',
       sectionId: 'sec_8a',
@@ -215,7 +219,25 @@ function createPortalUpgradeMockDb() {
       email: 'aarav@sunrise.edu',
       attendancePercent: 92,
       feeDue: 4500,
-      guardians: [{ name: 'Parent Aarav', email: 'parent.a@sunrise.edu', phone: '9111111111' }],
+      address: { line1: '42 Lake Road', city: 'Jaipur', state: 'RJ', pincode: '302001' },
+      guardians: [
+        {
+          name: 'Parent Aarav',
+          relation: 'FATHER',
+          email: 'parent.a@sunrise.edu',
+          phone: '9111111111',
+          isPrimary: true,
+        },
+      ],
+      extendedProfile: {
+        house: 'Emerald',
+        busRoute: 'Route 4',
+        medical: {
+          allergies: 'Peanuts',
+          emergencyContactName: 'Sunita Sharma',
+          emergencyContactPhone: '9888877777',
+        },
+      },
     },
     {
       id: 'stu_a2',
@@ -497,7 +519,19 @@ function createPortalUpgradeMockDb() {
   const notifications: any[] = [];
   const studyPlans: any[] = [];
   const ptmSlots: any[] = [];
-  const remarks: any[] = [{ tenant_id: tenantAlpha, student_id: 'stu_a1', remark: 'Shows strong analytical focus in Maths.' }];
+  const remarks: any[] = [
+    {
+      id: 'rmk_initial_1',
+      tenant_id: tenantAlpha,
+      student_id: 'stu_a1',
+      student_name: 'Aarav Sharma',
+      remark: 'Shows strong analytical focus in Maths.',
+      notified_at: new Date('2026-12-10T09:00:00Z'),
+      created_by: 'usr_t1',
+      updated_at: new Date('2026-12-10T09:00:00Z'),
+    },
+  ];
+  const calendarEvents: any[] = [];
   const ssmRows: any[] = [
     { tenant_id: tenantAlpha, section_id: 'sec_8a', subject_id: 'sbj_eng', teacher_id: 'stf_t3', subjectName: 'English' },
     { tenant_id: tenantAlpha, section_id: 'sec_8a', subject_id: 'sbj_eng', teacher_id: 'stf_resigned', subjectName: 'English' },
@@ -542,6 +576,16 @@ function createPortalUpgradeMockDb() {
           if (where?.tenantId && s.tenantId !== where.tenantId) return false;
           if (where?.status && s.status !== where.status) return false;
           if (where?.id?.in && !where.id.in.includes(s.id)) return false;
+          return true;
+        });
+      }),
+    },
+    calendarEvent: {
+      findMany: vi.fn(async ({ where }: any) => {
+        return calendarEvents.filter((e) => {
+          if (where?.tenantId && e.tenantId !== where.tenantId) return false;
+          if (where?.startDate?.lte && e.startDate > where.startDate.lte) return false;
+          if (where?.endDate?.gte && e.endDate < where.endDate.gte) return false;
           return true;
         });
       }),
@@ -862,6 +906,35 @@ function createPortalUpgradeMockDb() {
         if (idx >= 0) ptmSlots.splice(idx, 1);
         return 1;
       }
+      if (sql.includes('INSERT INTO saas_student_remarks')) {
+        const [id, tenant_id, student_id, student_name, roll_no, remark, notified_at, created_by] = params;
+        const idx = remarks.findIndex((r) => r.tenant_id === tenant_id && r.student_id === student_id);
+        const now = new Date();
+        if (idx >= 0) {
+          remarks[idx] = {
+            ...remarks[idx],
+            student_name,
+            roll_no,
+            remark,
+            notified_at: notified_at ?? remarks[idx].notified_at,
+            created_by: created_by ?? remarks[idx].created_by,
+            updated_at: now,
+          };
+        } else {
+          remarks.push({
+            id,
+            tenant_id,
+            student_id,
+            student_name,
+            roll_no,
+            remark,
+            notified_at,
+            created_by,
+            updated_at: now,
+          });
+        }
+        return 1;
+      }
       return 0;
     }),
     $queryRawUnsafe: vi.fn(async (sql: string, ...params: any[]) => {
@@ -917,6 +990,8 @@ function createPortalUpgradeMockDb() {
     ptmSlots,
     studyPlans,
     chatThreads,
+    calendarEvents,
+    remarks,
   };
 }
 
@@ -1544,5 +1619,460 @@ describe('Section 8.7.4 Parent Portal Upgrades, Security & Scoped Endpoints', ()
     });
     expect(markRead.statusCode).toBe(200);
     expect(markRead.json().data.success).toBe(true);
+  });
+
+  it('7. Exposes GET /portal/calendar with tenant/audience isolation, multi-day holiday date expansion, upcoming window & query validation', async () => {
+    const parentAToken = tokenFor({ userId: 'usr_parent_a', tenantId: db.tenantAlpha, roleKey: 'PARENT' });
+    const studentToken = tokenFor({ userId: 'usr_student_a1', tenantId: db.tenantAlpha, roleKey: 'STUDENT' });
+    const accountantToken = tokenFor({ userId: 'usr_acc', tenantId: db.tenantAlpha, roleKey: 'ACCOUNTANT' });
+
+    const today = new Date();
+    const todayIso = today.toISOString().split('T')[0];
+    const in10DaysIso = new Date(today.getTime() + 10 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+    const in45DaysIso = new Date(today.getTime() + 45 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+
+    db.calendarEvents.push(
+      {
+        id: 'evt_winter_break',
+        tenantId: db.tenantAlpha,
+        title: 'Winter Break',
+        type: 'HOLIDAY',
+        startDate: '2026-12-24',
+        endDate: '2026-12-26',
+        allDay: true,
+        audience: 'ALL',
+        isHoliday: true,
+        description: 'School closed for winter break',
+      },
+      {
+        id: 'evt_type_holiday_only',
+        tenantId: db.tenantAlpha,
+        title: 'Foundation Day',
+        type: 'HOLIDAY',
+        startDate: '2026-12-15',
+        endDate: '2026-12-15',
+        allDay: true,
+        audience: 'PARENTS',
+        isHoliday: false,
+      },
+      {
+        id: 'evt_sports',
+        tenantId: db.tenantAlpha,
+        title: 'Annual Sports Meet',
+        type: 'EVENT',
+        startDate: '2026-12-18',
+        endDate: '2026-12-18',
+        allDay: true,
+        audience: 'STUDENTS',
+        isHoliday: false,
+      },
+      {
+        id: 'evt_staff_only',
+        tenantId: db.tenantAlpha,
+        title: 'Staff Appraisal Board',
+        type: 'MEETING',
+        startDate: '2026-12-20',
+        endDate: '2026-12-20',
+        allDay: true,
+        audience: 'STAFF',
+        isHoliday: true,
+      },
+      {
+        id: 'evt_upcoming_10',
+        tenantId: db.tenantAlpha,
+        title: 'Science Fair',
+        type: 'EVENT',
+        startDate: in10DaysIso,
+        endDate: in10DaysIso,
+        allDay: true,
+        audience: 'ALL',
+        isHoliday: false,
+      },
+      {
+        id: 'evt_upcoming_45',
+        tenantId: db.tenantAlpha,
+        title: 'Far Future Gala',
+        type: 'EVENT',
+        startDate: in45DaysIso,
+        endDate: in45DaysIso,
+        allDay: true,
+        audience: 'ALL',
+        isHoliday: false,
+      },
+      {
+        id: 'evt_cross_tenant',
+        tenantId: db.tenantBeta,
+        title: 'Beta School Holiday',
+        type: 'HOLIDAY',
+        startDate: '2026-12-10',
+        endDate: '2026-12-10',
+        allDay: true,
+        audience: 'ALL',
+        isHoliday: true,
+      },
+    );
+
+    const badMonth = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/calendar?month=2026-13',
+      headers: { authorization: `Bearer ${parentAToken}` },
+    });
+    expect(badMonth.statusCode).toBe(422);
+
+    const badDays = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/calendar?month=2026-12&days=181',
+      headers: { authorization: `Bearer ${parentAToken}` },
+    });
+    expect(badDays.statusCode).toBe(422);
+
+    const deniedRole = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/calendar?month=2026-12',
+      headers: { authorization: `Bearer ${accountantToken}` },
+    });
+    expect(deniedRole.statusCode).toBe(403);
+
+    const calRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/calendar?month=2026-12&days=30',
+      headers: { authorization: `Bearer ${parentAToken}` },
+    });
+    expect(calRes.statusCode).toBe(200);
+    const calData = calRes.json().data;
+    expect(calData.month).toBe('2026-12');
+    expect(calData.holidays).toEqual(['2026-12-15', '2026-12-24', '2026-12-25', '2026-12-26']);
+    expect(calData.events.map((e: any) => e.id)).not.toContain('evt_staff_only');
+    expect(calData.events.map((e: any) => e.id)).not.toContain('evt_cross_tenant');
+    expect(calData.events.map((e: any) => e.id)).toEqual(
+      expect.arrayContaining(['evt_type_holiday_only', 'evt_sports', 'evt_winter_break']),
+    );
+    expect(calData.upcoming.some((e: any) => e.id === 'evt_upcoming_10')).toBe(true);
+    expect(calData.upcoming.some((e: any) => e.id === 'evt_upcoming_45')).toBe(false);
+
+    // Increasing days=60 includes evt_upcoming_45; STUDENT role also permitted
+    const calRes60 = await app.inject({
+      method: 'GET',
+      url: `/api/v1/portal/calendar?month=${todayIso.slice(0, 7)}&days=60`,
+      headers: { authorization: `Bearer ${studentToken}` },
+    });
+    expect(calRes60.statusCode).toBe(200);
+    expect(calRes60.json().data.upcoming.some((e: any) => e.id === 'evt_upcoming_45')).toBe(true);
+
+    // Safe fallback when prisma.calendarEvent is unavailable
+    const portalNoCalendar = new PortalService({ ...db.prisma, calendarEvent: undefined }, new Clock(), new IdGenerator(db.prisma));
+    const safeRes = await portalNoCalendar.getCalendar(db.tenantAlpha, { month: '2026-12', days: 30 });
+    expect(safeRes).toEqual({ month: '2026-12', holidays: [], events: [], upcoming: [] });
+  });
+
+  it('8. Overlays tenant CalendarEvent holidayDates & holidays map on PORTAL_ATTENDANCE safely with IDOR protection', async () => {
+    const parentAToken = tokenFor({ userId: 'usr_parent_a', tenantId: db.tenantAlpha, roleKey: 'PARENT' });
+    const parentBToken = tokenFor({ userId: 'usr_parent_b', tenantId: db.tenantAlpha, roleKey: 'PARENT' });
+
+    db.calendarEvents.push(
+      {
+        id: 'evt_xmas',
+        tenantId: db.tenantAlpha,
+        title: 'Christmas Holiday',
+        type: 'HOLIDAY',
+        startDate: '2026-12-25',
+        endDate: '2026-12-26',
+        allDay: true,
+        audience: 'ALL',
+        isHoliday: true,
+      },
+      {
+        id: 'evt_staff_holiday',
+        tenantId: db.tenantAlpha,
+        title: 'Faculty Retreat',
+        type: 'HOLIDAY',
+        startDate: '2026-12-28',
+        endDate: '2026-12-28',
+        allDay: true,
+        audience: 'STAFF',
+        isHoliday: true,
+      },
+      {
+        id: 'evt_beta_holiday',
+        tenantId: db.tenantBeta,
+        title: 'Beta Only Day',
+        type: 'HOLIDAY',
+        startDate: '2026-12-29',
+        endDate: '2026-12-29',
+        allDay: true,
+        audience: 'ALL',
+        isHoliday: true,
+      },
+    );
+
+    const attRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/children/stu_a1/attendance?month=2026-12',
+      headers: { authorization: `Bearer ${parentAToken}` },
+    });
+    expect(attRes.statusCode).toBe(200);
+    const att = attRes.json().data;
+    expect(att.month).toBe('2026-12');
+    expect(att.marks['2026-12-01']).toBe('PRESENT');
+    expect(att.percent).toBe(75);
+    expect(att.holidayDates).toEqual(['2026-12-25', '2026-12-26']);
+    expect(att.holidays).toEqual({
+      '2026-12-25': 'Christmas Holiday',
+      '2026-12-26': 'Christmas Holiday',
+    });
+
+    const idorAtt = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/children/stu_a1/attendance?month=2026-12',
+      headers: { authorization: `Bearer ${parentBToken}` },
+    });
+    expect(idorAtt.statusCode).toBe(403);
+
+    // Works when prisma.calendarEvent is not defined in unit test mocks
+    const portalNoCalendar = new PortalService({ ...db.prisma, calendarEvent: undefined }, new Clock(), new IdGenerator(db.prisma));
+    const safeAtt = await portalNoCalendar.getAttendance(db.tenantAlpha, 'stu_a1', { month: '2026-12' });
+    expect(safeAtt.holidayDates).toEqual([]);
+    expect(safeAtt.holidays).toEqual({});
+  });
+
+  it('9. Serves GET /portal/children/:studentId/remarks with teacherName resolution, live remark update & IDOR block', async () => {
+    const parentAToken = tokenFor({ userId: 'usr_parent_a', tenantId: db.tenantAlpha, roleKey: 'PARENT' });
+    const parentBToken = tokenFor({ userId: 'usr_parent_b', tenantId: db.tenantAlpha, roleKey: 'PARENT' });
+    const studentToken = tokenFor({ userId: 'usr_student_a1', tenantId: db.tenantAlpha, roleKey: 'STUDENT' });
+    const teacher2Token = tokenFor({ userId: 'usr_t2', tenantId: db.tenantAlpha, roleKey: 'TEACHER', linkedStaffId: 'stf_t2' });
+    const accountantToken = tokenFor({ userId: 'usr_acc', tenantId: db.tenantAlpha, roleKey: 'ACCOUNTANT' });
+
+    const rmkRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/children/stu_a1/remarks',
+      headers: { authorization: `Bearer ${parentAToken}` },
+    });
+    expect(rmkRes.statusCode).toBe(200);
+    const rmkData = rmkRes.json().data;
+    expect(rmkData.studentId).toBe('stu_a1');
+    expect(rmkData.studentName).toBe('Aarav Sharma');
+    expect(rmkData.items).toHaveLength(1);
+    expect(rmkData.items[0]).toMatchObject({
+      id: 'rmk_initial_1',
+      remark: 'Shows strong analytical focus in Maths.',
+      teacherName: 'Asha Verma',
+    });
+    expect(rmkData.items[0].notifiedAt).toBeTruthy();
+    expect(rmkData.items[0].updatedAt).toBeTruthy();
+
+    // Student can read own remarks
+    const stuRmkRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/children/stu_a1/remarks',
+      headers: { authorization: `Bearer ${studentToken}` },
+    });
+    expect(stuRmkRes.statusCode).toBe(200);
+
+    // Student with no remarks returns empty items[]
+    const emptyRmkRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/children/stu_a2/remarks',
+      headers: { authorization: `Bearer ${parentBToken}` },
+    });
+    expect(emptyRmkRes.statusCode).toBe(200);
+    expect(emptyRmkRes.json().data).toEqual({
+      studentId: 'stu_a2',
+      studentName: 'Kabir Mehta',
+      items: [],
+    });
+
+    // Updating remark via teacher notify preserves UNIQUE (tenant_id, student_id) and updates teacherName
+    const notifyRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/teacher/remarks/stu_a1/notify',
+      headers: { authorization: `Bearer ${teacher2Token}` },
+      payload: { remark: 'Excellent lab experiment presentation.', notifyParent: true },
+    });
+    expect(notifyRes.statusCode).toBe(200);
+    expect(db.remarks.filter((r) => r.student_id === 'stu_a1')).toHaveLength(1);
+
+    const updatedRmkRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/children/stu_a1/remarks',
+      headers: { authorization: `Bearer ${parentAToken}` },
+    });
+    expect(updatedRmkRes.statusCode).toBe(200);
+    expect(updatedRmkRes.json().data.items[0].remark).toBe('Excellent lab experiment presentation.');
+    expect(updatedRmkRes.json().data.items[0].teacherName).toBe('Ramesh Gupta');
+
+    // Cross-student IDOR & unauthorized role blocked
+    const idorRmk = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/children/stu_a1/remarks',
+      headers: { authorization: `Bearer ${parentBToken}` },
+    });
+    expect(idorRmk.statusCode).toBe(403);
+
+    const crossTenantRmk = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/children/stu_beta/remarks',
+      headers: { authorization: `Bearer ${parentAToken}` },
+    });
+    expect(crossTenantRmk.statusCode).toBe(403);
+
+    const roleBlocked = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/children/stu_a1/remarks',
+      headers: { authorization: `Bearer ${accountantToken}` },
+    });
+    expect(roleBlocked.statusCode).toBe(403);
+  });
+
+  it('10. Enriches PORTAL_PROFILE backwards-compatibly with gender, photoUrl, address, emergencyContact, medicalNotes & guardians[]', async () => {
+    const parentAToken = tokenFor({ userId: 'usr_parent_a', tenantId: db.tenantAlpha, roleKey: 'PARENT' });
+    const parentBToken = tokenFor({ userId: 'usr_parent_b', tenantId: db.tenantAlpha, roleKey: 'PARENT' });
+
+    const profRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/children/stu_a1/profile',
+      headers: { authorization: `Bearer ${parentAToken}` },
+    });
+    expect(profRes.statusCode).toBe(200);
+    const prof = profRes.json().data;
+    expect(prof).toMatchObject({
+      id: 'stu_a1',
+      name: 'Aarav Sharma',
+      gender: 'MALE',
+      className: 'Grade 8',
+      sectionName: 'A',
+      rollNo: '01',
+      admissionNo: 'ADM-001',
+      dob: '2013-05-10',
+      bloodGroup: 'O+',
+      house: 'Emerald',
+      busRoute: 'Route 4',
+      photoUrl: 'https://cdn.sunrise.edu/photos/aarav.jpg',
+      address: '42 Lake Road, Jaipur, RJ, 302001',
+      emergencyContact: 'Sunita Sharma • 9888877777',
+      medicalNotes: 'Allergies: Peanuts',
+      classTeacher: 'Asha Verma',
+      teacherPhone: '9000000001',
+      guardians: [
+        {
+          name: 'Parent Aarav',
+          relation: 'FATHER',
+          phone: '9111111111',
+          email: 'parent.a@sunrise.edu',
+        },
+      ],
+    });
+
+    // Minimal student record still returns clean defaults without errors
+    const minProfRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/portal/children/stu_a2/profile',
+      headers: { authorization: `Bearer ${parentBToken}` },
+    });
+    expect(minProfRes.statusCode).toBe(200);
+    expect(minProfRes.json().data).toMatchObject({
+      id: 'stu_a2',
+      name: 'Kabir Mehta',
+      gender: '',
+      photoUrl: null,
+      address: '',
+      emergencyContact: '9222222222',
+      medicalNotes: '',
+    });
+    expect(minProfRes.json().data.guardians).toHaveLength(1);
+  });
+
+  it('11. Supports optional payment mode (UPI/CARD/NET_BANKING) on FEE_ONLINE_CONFIRM while preserving UPI default', async () => {
+    const parentAToken = tokenFor({ userId: 'usr_parent_a', tenantId: db.tenantAlpha, roleKey: 'PARENT' });
+    const parentBToken = tokenFor({ userId: 'usr_parent_b', tenantId: db.tenantAlpha, roleKey: 'PARENT' });
+
+    // 1. Initiate & confirm with mode: 'CARD'
+    const initCard = await app.inject({
+      method: 'POST',
+      url: '/api/v1/fees/online/initiate',
+      headers: { authorization: `Bearer ${parentAToken}` },
+      payload: { studentId: 'stu_a1', lineIds: ['fln_1'], amount: 3000 },
+    });
+    expect(initCard.statusCode).toBe(200);
+    const cardOrderId = initCard.json().data.orderId;
+
+    // Invalid mode rejected (422)
+    const badMode = await app.inject({
+      method: 'POST',
+      url: '/api/v1/fees/online/confirm',
+      headers: { authorization: `Bearer ${parentAToken}` },
+      payload: {
+        orderId: cardOrderId,
+        paymentId: 'pay_bad_mode',
+        mode: 'CASH',
+        studentId: 'stu_a1',
+        amount: 3000,
+      },
+    });
+    expect(badMode.statusCode).toBe(422);
+
+    const confirmCard = await app.inject({
+      method: 'POST',
+      url: '/api/v1/fees/online/confirm',
+      headers: { authorization: `Bearer ${parentAToken}` },
+      payload: {
+        orderId: cardOrderId,
+        paymentId: 'pay_card_001',
+        mode: 'CARD',
+        studentId: 'stu_a1',
+        amount: 3000,
+      },
+    });
+    expect(confirmCard.statusCode).toBe(200);
+    const cardPayment = db.feePayments.find((p) => p.id === confirmCard.json().data.receiptId);
+    expect(cardPayment?.mode).toBe('CARD');
+
+    // 2. Initiate & confirm with mode: 'NET_BANKING'
+    const initNb = await app.inject({
+      method: 'POST',
+      url: '/api/v1/fees/online/initiate',
+      headers: { authorization: `Bearer ${parentAToken}` },
+      payload: { studentId: 'stu_a1', lineIds: ['fln_2'], amount: 1500 },
+    });
+    expect(initNb.statusCode).toBe(200);
+
+    const confirmNb = await app.inject({
+      method: 'POST',
+      url: '/api/v1/fees/online/confirm',
+      headers: { authorization: `Bearer ${parentAToken}` },
+      payload: {
+        orderId: initNb.json().data.orderId,
+        paymentId: 'pay_nb_001',
+        mode: 'NET_BANKING',
+        studentId: 'stu_a1',
+        amount: 1500,
+      },
+    });
+    expect(confirmNb.statusCode).toBe(200);
+    const nbPayment = db.feePayments.find((p) => p.id === confirmNb.json().data.receiptId);
+    expect(nbPayment?.mode).toBe('NET_BANKING');
+
+    // 3. Omitting mode defaults to 'UPI'
+    const initDefault = await app.inject({
+      method: 'POST',
+      url: '/api/v1/fees/online/initiate',
+      headers: { authorization: `Bearer ${parentBToken}` },
+      payload: { studentId: 'stu_a2', lineIds: ['default'], amount: 1000 },
+    });
+    expect(initDefault.statusCode).toBe(200);
+
+    const confirmDefault = await app.inject({
+      method: 'POST',
+      url: '/api/v1/fees/online/confirm',
+      headers: { authorization: `Bearer ${parentBToken}` },
+      payload: {
+        orderId: initDefault.json().data.orderId,
+        paymentId: 'pay_upi_default',
+        studentId: 'stu_a2',
+        amount: 1000,
+      },
+    });
+    expect(confirmDefault.statusCode).toBe(200);
+    const defaultPayment = db.feePayments.find((p) => p.id === confirmDefault.json().data.receiptId);
+    expect(defaultPayment?.mode).toBe('UPI');
   });
 });

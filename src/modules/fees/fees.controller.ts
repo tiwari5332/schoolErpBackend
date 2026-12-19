@@ -160,7 +160,7 @@ export class FeesController {
   }
 
   @RequirePermission('fees.view')
-  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'PRINCIPAL', 'ACCOUNTANT')
+  @RequireRole('PLATFORM_OWNER', 'SUPER_ADMIN', 'ADMIN', 'SCHOOL_ADMIN', 'PRINCIPAL', 'ACCOUNTANT')
   @Get('/fees/students/:studentId/template')
   async getStudentFeeTemplate(
     @CurrentUser() user: CurrentUserPayload,

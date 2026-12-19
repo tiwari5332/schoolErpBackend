@@ -25,6 +25,23 @@ const LOGIN_CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const ENROLL_CHALLENGE_TTL_MS = 10 * 60 * 1000;
 const MAX_MEMORY_RATE_ENTRIES = 10_000;
 
+function toDateOrNull(v: any): Date | null {
+  if (!v) return null;
+  return v instanceof Date ? v : new Date(v);
+}
+
+function parseJsonVal<T>(v: any, fallback: T): T {
+  if (v === undefined || v === null) return fallback;
+  if (typeof v === 'string') {
+    try {
+      return JSON.parse(v) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return v as T;
+}
+
 @Injectable()
 export class TwoFactorService implements OnModuleInit {
   private readonly logger = new Logger(TwoFactorService.name);
@@ -290,9 +307,32 @@ export class TwoFactorService implements OnModuleInit {
     const ttlMs = purpose === 'ENROLL_REQUIRED' ? ENROLL_CHALLENGE_TTL_MS : LOGIN_CHALLENGE_TTL_MS;
     const expiresAt = new Date(Date.now() + ttlMs);
 
+    if (typeof (this.prisma as any)?.queryFast === 'function') {
+      const challengeId = crypto.randomUUID();
+      const fastRes = await (this.prisma as any).queryFast(
+        `INSERT INTO two_factor_challenges (
+           id, user_id, tenant_id, purpose, token_hash, remember_me, attempts, expires_at, created_at
+         ) VALUES ($1, $2, $3, $4, $5, $6, 0, $7, NOW())`,
+        [
+          challengeId,
+          user.id,
+          user.tenantId || null,
+          purpose,
+          tokenHash,
+          Boolean(rememberMe),
+          expiresAt,
+        ],
+      );
+      if (fastRes !== null) {
+        return {
+          challengeToken: rawToken,
+          expiresIn: Math.floor(ttlMs / 1000),
+        };
+      }
+    }
+
     await this.prisma.twoFactorChallenge.create({
       data: {
-
         userId: user.id,
         tenantId: user.tenantId || null,
         purpose,
@@ -309,11 +349,7 @@ export class TwoFactorService implements OnModuleInit {
     };
   }
 
-  private async getValidChallenge(challengeToken: string, expectedPurpose?: 'LOGIN_OTP' | 'ENROLL_REQUIRED') {
-    const tokenHash = hashChallengeToken(challengeToken);
-    const challenge = await this.prisma.twoFactorChallenge.findUnique({
-      where: { tokenHash },
-    });
+  private validateChallengeRecord(challenge: any, expectedPurpose?: 'LOGIN_OTP' | 'ENROLL_REQUIRED') {
     if (!challenge) {
       throw new DomainError('UNAUTHENTICATED', 'Invalid or expired 2FA challenge');
     }
@@ -330,6 +366,217 @@ export class TwoFactorService implements OnModuleInit {
       throw new DomainError('FORBIDDEN', 'Challenge purpose mismatch');
     }
     return challenge;
+  }
+
+  private async fetchFastChallengeAndUserBundle(
+    challengeToken: string,
+    expectedPurpose?: 'LOGIN_OTP' | 'ENROLL_REQUIRED',
+  ): Promise<{ challenge: any; user: any; preloadedSub: any } | null> {
+    if (typeof (this.prisma as any)?.queryFast !== 'function') {
+      return null;
+    }
+    const tokenHash = hashChallengeToken(challengeToken);
+    const rows = await (this.prisma as any).queryFast(
+      `SELECT
+         ch.id AS ch_id, ch.user_id AS ch_user_id, ch.tenant_id AS ch_tenant_id,
+         ch.purpose AS ch_purpose, ch.remember_me AS ch_remember_me, ch.attempts AS ch_attempts,
+         ch.locked_until AS ch_locked_until, ch.expires_at AS ch_expires_at, ch.consumed_at AS ch_consumed_at,
+         u.id AS u_id, u.tenant_id AS u_tenant_id, u.name AS u_name, u.email AS u_email, u.phone AS u_phone,
+         u.avatar_url AS u_avatar_url, u.role_id AS u_role_id, u.role_key AS u_role_key, u.role_name AS u_role_name,
+         u.status AS u_status, u.must_change_password AS u_must_change_password, u.linked_staff_id AS u_linked_staff_id,
+         u.linked_student_ids AS u_linked_student_ids, u.two_factor_enabled AS u_two_factor_enabled,
+         u.two_factor_secret_encrypted AS u_two_factor_secret_encrypted,
+         u.last_totp_step AS u_last_totp_step, u.created_at AS u_created_at,
+         r.key AS r_key, r.name AS r_name, r.permissions AS r_permissions,
+         t.id AS t_id, t.name AS t_name, t.slug AS t_slug, t.logo_url AS t_logo_url,
+         t.brand_color AS t_brand_color, t.board AS t_board, t.udise_code AS t_udise_code,
+         t.address AS t_address, t.phone AS t_phone, t.email AS t_email,
+         t.timezone AS t_timezone, t.currency AS t_currency, t.status AS t_status, t.created_at AS t_created_at,
+         sub.status AS sub_status, sub.trial_ends_at AS sub_trial_ends_at
+       FROM two_factor_challenges ch
+       LEFT JOIN users u ON u.id = ch.user_id
+       LEFT JOIN tenant_roles r ON r.id = u.role_id
+       LEFT JOIN tenants t ON t.id = u.tenant_id
+       LEFT JOIN LATERAL (
+         SELECT sb.status, sb.trial_ends_at
+         FROM subscriptions sb
+         WHERE sb.tenant_id = COALESCE(u.tenant_id, ch.tenant_id)
+         ORDER BY sb.created_at DESC
+         LIMIT 1
+       ) sub ON COALESCE(u.tenant_id, ch.tenant_id) IS NOT NULL
+       WHERE ch.token_hash = $1
+       LIMIT 1`,
+      [tokenHash],
+    );
+
+    if (!Array.isArray(rows)) {
+      return null;
+    }
+
+    const row = rows[0];
+    if (!row?.ch_id) {
+      throw new DomainError('UNAUTHENTICATED', 'Invalid or expired 2FA challenge');
+    }
+
+    const challenge = this.validateChallengeRecord(
+      {
+        id: row.ch_id,
+        userId: row.ch_user_id,
+        tenantId: row.ch_tenant_id ?? null,
+        purpose: row.ch_purpose,
+        rememberMe: Boolean(row.ch_remember_me),
+        attempts: Number(row.ch_attempts || 0),
+        lockedUntil: toDateOrNull(row.ch_locked_until),
+        expiresAt: toDateOrNull(row.ch_expires_at) || new Date(0),
+        consumedAt: toDateOrNull(row.ch_consumed_at),
+      },
+      expectedPurpose,
+    );
+
+    const user = row.u_id
+      ? {
+        id: row.u_id,
+        tenantId: row.u_tenant_id ?? null,
+        name: row.u_name,
+        email: row.u_email,
+        phone: row.u_phone ?? null,
+        avatarUrl: row.u_avatar_url ?? null,
+        roleId: row.u_role_id,
+        roleKey: row.r_key || row.u_role_key,
+        roleName: row.u_role_name || row.r_name || 'User',
+        status: row.u_status,
+        mustChangePassword: Boolean(row.u_must_change_password),
+        linkedStaffId: row.u_linked_staff_id ?? null,
+        linkedStudentIds: parseJsonVal(row.u_linked_student_ids, []),
+        twoFactorEnabled: Boolean(row.u_two_factor_enabled),
+        twoFactorSecretEncrypted: row.u_two_factor_secret_encrypted ?? null,
+        lastTotpStep: row.u_last_totp_step !== null && row.u_last_totp_step !== undefined ? Number(row.u_last_totp_step) : null,
+        createdAt: toDateOrNull(row.u_created_at) || new Date(),
+        role: {
+          id: row.u_role_id,
+          key: row.r_key || row.u_role_key,
+          name: row.r_name || row.u_role_name,
+          permissions: parseJsonVal(row.r_permissions, []),
+        },
+        tenant: row.t_id
+          ? {
+            id: row.t_id,
+            name: row.t_name,
+            slug: row.t_slug,
+            logoUrl: row.t_logo_url ?? null,
+            brandColor: row.t_brand_color ?? '#4F46E5',
+            board: row.t_board ?? 'CBSE',
+            udiseCode: row.t_udise_code ?? null,
+            address: parseJsonVal(row.t_address, null),
+            phone: row.t_phone ?? null,
+            email: row.t_email,
+            timezone: row.t_timezone ?? 'Asia/Kolkata',
+            currency: row.t_currency ?? 'INR',
+            status: row.t_status ?? 'ACTIVE',
+            createdAt: toDateOrNull(row.t_created_at) || new Date(),
+          }
+          : null,
+      }
+      : null;
+
+    const preloadedSub = row.sub_status
+      ? { status: row.sub_status, trialEndsAt: toDateOrNull(row.sub_trial_ends_at) }
+      : null;
+
+    return { challenge, user, preloadedSub };
+  }
+
+  private async recordChallengeFailureAttempt(challengeId: string, nextAttempts: number): Promise<void> {
+    const lockedUntil = nextAttempts >= MAX_ATTEMPTS ? new Date(Date.now() + LOCKOUT_SECONDS * 1000) : null;
+    if (typeof (this.prisma as any)?.queryFast === 'function') {
+      const fastRes = await (this.prisma as any).queryFast(
+        `UPDATE two_factor_challenges SET attempts = $2, locked_until = $3 WHERE id = $1`,
+        [challengeId, nextAttempts, lockedUntil],
+      );
+      if (fastRes !== null) return;
+    }
+    await this.prisma.twoFactorChallenge.update({
+      where: { id: challengeId },
+      data: { attempts: nextAttempts, lockedUntil },
+    });
+  }
+
+  private async commitFastChallengeSession(params: {
+    challengeId: string;
+    user: any;
+    now: Date;
+    lastTotpStep?: number;
+    tokenRecord: { id: string; userId: string; tokenHash: string; familyId: string; expiresAt: Date };
+    auditAction: string;
+    auditChanges?: Record<string, any>;
+  }): Promise<boolean> {
+    if (typeof (this.prisma as any)?.queryFast !== 'function') {
+      return false;
+    }
+    const auditId = `aud_${crypto.randomUUID().replace(/-/g, '').slice(0, 20)}`;
+    const hasAudit = Boolean(params.user.tenantId && params.auditAction);
+    const changesJson = JSON.stringify(params.auditChanges || {});
+    const rows = await (this.prisma as any).queryFast(
+      `WITH consumed AS (
+         UPDATE two_factor_challenges
+         SET consumed_at = $2
+         WHERE id = $1 AND consumed_at IS NULL AND expires_at > $2
+         RETURNING id
+       ),
+       upd_user AS (
+         UPDATE users
+         SET last_login_at = $2,
+             updated_at = $2,
+             last_totp_step = COALESCE($4::integer, last_totp_step)
+         WHERE id = $3 AND EXISTS (SELECT 1 FROM consumed)
+         RETURNING id
+       ),
+       ins_token AS (
+         INSERT INTO refresh_tokens (id, user_id, token_hash, family_id, is_revoked, expires_at, created_at)
+         SELECT $5, $3, $6, $7, false, $8, $2
+         WHERE EXISTS (SELECT 1 FROM consumed)
+       ),
+      ins_audit AS (
+  INSERT INTO audit_logs (id, tenant_id, user_id, user_name, action, entity_type, entity_id, changes, created_at)
+  SELECT $9::text, $10::text, $3::text, $11, $12, 'USER_2FA', $3::text, $13::jsonb, $2
+  FROM tenants t
+  WHERE $14::boolean = true
+    AND t.id = $10::text
+    AND EXISTS (SELECT 1 FROM consumed)
+)
+       SELECT COUNT(*)::int AS consumed_count FROM consumed`,
+      [
+        params.challengeId,
+        params.now,
+        params.user.id,
+        params.lastTotpStep ?? null,
+        params.tokenRecord.id,
+        params.tokenRecord.tokenHash,
+        params.tokenRecord.familyId,
+        params.tokenRecord.expiresAt,
+        auditId,
+        params.user.tenantId || '',
+        params.user.name || null,
+        params.auditAction,
+        changesJson,
+        hasAudit,
+      ],
+    );
+    if (!Array.isArray(rows)) {
+      return false;
+    }
+    if (Number(rows[0]?.consumed_count || 0) !== 1) {
+      throw new DomainError('UNAUTHENTICATED', '2FA challenge is already consumed or expired');
+    }
+    return true;
+  }
+
+  private async getValidChallenge(challengeToken: string, expectedPurpose?: 'LOGIN_OTP' | 'ENROLL_REQUIRED') {
+    const tokenHash = hashChallengeToken(challengeToken);
+    const challenge = await this.prisma.twoFactorChallenge.findUnique({
+      where: { tokenHash },
+    });
+    return this.validateChallengeRecord(challenge, expectedPurpose);
   }
 
   private async consumeChallengeAtomically(challengeId: string): Promise<void> {
@@ -610,9 +857,9 @@ export class TwoFactorService implements OnModuleInit {
       this.consumeChallengeAtomically(challenge.id),
       tenantForSub
         ? this.prisma.subscription.findFirst({
-            where: { tenantId: tenantForSub },
-            orderBy: { createdAt: 'desc' },
-          })
+          where: { tenantId: tenantForSub },
+          orderBy: { createdAt: 'desc' },
+        })
         : Promise.resolve(null),
     ]);
 
@@ -628,6 +875,79 @@ export class TwoFactorService implements OnModuleInit {
   }
 
   async verifyLoginOtp(challengeToken: string, otp: string) {
+    const fastBundle = await this.fetchFastChallengeAndUserBundle(challengeToken, 'LOGIN_OTP');
+    if (fastBundle) {
+      const { challenge, user, preloadedSub } = fastBundle;
+      await this.checkLockout(challenge.userId);
+      if (!user || !user.twoFactorEnabled || !user.twoFactorSecretEncrypted) {
+        throw new DomainError('UNAUTHENTICATED', '2FA is not configured for this account');
+      }
+      if (user.status === 'INACTIVE') {
+        throw new DomainError('UNAUTHENTICATED', 'Account is deactivated');
+      }
+      if (user.tenant?.status === 'SUSPENDED') {
+        throw new DomainError('SUBSCRIPTION_EXPIRED', 'Tenant subscription is suspended');
+      }
+
+      const secret = decryptTotpSecret(user.twoFactorSecretEncrypted);
+      let step: number;
+      try {
+        step = this.verifyTotpCode(secret, otp, user.lastTotpStep);
+      } catch (err) {
+        const nextAttempts = challenge.attempts + 1;
+        await Promise.all([
+          this.recordFailure(user.id),
+          this.recordChallengeFailureAttempt(challenge.id, nextAttempts),
+        ]);
+        throw err;
+      }
+
+      const now = new Date();
+      const permissions = Array.isArray(user.role?.permissions) ? (user.role.permissions as string[]) : [];
+      const minted =
+        typeof (this.tokenService as any).mintTokenPair === 'function'
+          ? (this.tokenService as any).mintTokenPair(
+            {
+              id: user.id,
+              tenantId: user.tenantId,
+              schoolId: user.tenantId,
+              roleId: user.roleId,
+              roleKey: (user.role as any)?.key || user.roleKey,
+              roleName: user.roleName || (user.role as any)?.name || 'User',
+              linkedStaffId: (user as any).linkedStaffId || null,
+              permissions,
+              twoFactorVerified: true,
+            },
+            challenge.rememberMe,
+          )
+          : null;
+
+      if (minted) {
+        const [committed] = await Promise.all([
+          this.commitFastChallengeSession({
+            challengeId: challenge.id,
+            user,
+            now,
+            lastTotpStep: step,
+            tokenRecord: minted.tokenRecord,
+            auditAction: '2FA_LOGIN_VERIFIED',
+          }),
+          this.clearFailures(user.id),
+        ]);
+        if (committed) {
+          return this.buildVerifiedAuthResponse(user, minted.tokens, permissions, preloadedSub, now);
+        }
+      }
+
+      await this.consumeChallengeAtomically(challenge.id);
+      return this.issueSessionForVerifiedUser(user, challenge.rememberMe, {
+        preloadedSub,
+        userUpdateData: { lastTotpStep: step },
+        clearLockoutUserId: user.id,
+        auditAction: '2FA_LOGIN_VERIFIED',
+      });
+    }
+
     const challenge = await this.getValidChallenge(challengeToken, 'LOGIN_OTP');
     const [, user] = await Promise.all([
       this.checkLockout(challenge.userId),
@@ -648,13 +968,7 @@ export class TwoFactorService implements OnModuleInit {
       const nextAttempts = challenge.attempts + 1;
       await Promise.all([
         this.recordFailure(user.id),
-        this.prisma.twoFactorChallenge.update({
-          where: { id: challenge.id },
-          data: {
-            attempts: nextAttempts,
-            lockedUntil: nextAttempts >= MAX_ATTEMPTS ? new Date(Date.now() + LOCKOUT_SECONDS * 1000) : null,
-          },
-        }),
+        this.recordChallengeFailureAttempt(challenge.id, nextAttempts),
       ]);
       throw err;
     }
@@ -664,9 +978,9 @@ export class TwoFactorService implements OnModuleInit {
       this.consumeChallengeAtomically(challenge.id),
       tenantForSub
         ? this.prisma.subscription.findFirst({
-            where: { tenantId: tenantForSub },
-            orderBy: { createdAt: 'desc' },
-          })
+          where: { tenantId: tenantForSub },
+          orderBy: { createdAt: 'desc' },
+        })
         : Promise.resolve(null),
     ]);
 
@@ -679,6 +993,88 @@ export class TwoFactorService implements OnModuleInit {
   }
 
   async verifyLoginRecoveryCode(challengeToken: string, recoveryCode: string) {
+    const fastBundle = await this.fetchFastChallengeAndUserBundle(challengeToken, 'LOGIN_OTP');
+    if (fastBundle) {
+      const { challenge, user, preloadedSub } = fastBundle;
+      await this.checkLockout(challenge.userId);
+      if (!user || !user.twoFactorEnabled) {
+        throw new DomainError('UNAUTHENTICATED', '2FA is not configured for this account');
+      }
+
+      const codeHash = hashRecoveryCode(recoveryCode);
+      const now = new Date();
+      const consumeRows = await (this.prisma as any).queryFast(
+        `WITH target_code AS (
+           SELECT id FROM two_factor_recovery_codes
+           WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL
+           LIMIT 1
+         ),
+         upd_code AS (
+           UPDATE two_factor_recovery_codes
+           SET used_at = $3
+           WHERE id IN (SELECT id FROM target_code)
+           RETURNING id
+         )
+         SELECT
+           (SELECT COUNT(*)::int FROM upd_code) AS used_count,
+           (SELECT COUNT(*)::int FROM two_factor_recovery_codes WHERE user_id = $1 AND used_at IS NULL AND id NOT IN (SELECT id FROM upd_code)) AS remaining_count`,
+        [user.id, codeHash, now],
+      );
+
+      if (Array.isArray(consumeRows)) {
+        const usedCount = Number(consumeRows[0]?.used_count || 0);
+        const remainingRecoveryCodes = Number(consumeRows[0]?.remaining_count || 0);
+        if (usedCount !== 1) {
+          const nextAttempts = challenge.attempts + 1;
+          await Promise.all([
+            this.recordFailure(user.id),
+            this.recordChallengeFailureAttempt(challenge.id, nextAttempts),
+          ]);
+          throw new DomainError('UNAUTHENTICATED', 'Invalid or already used recovery code');
+        }
+
+        const permissions = Array.isArray(user.role?.permissions) ? (user.role.permissions as string[]) : [];
+        const minted =
+          typeof (this.tokenService as any).mintTokenPair === 'function'
+            ? (this.tokenService as any).mintTokenPair(
+              {
+                id: user.id,
+                tenantId: user.tenantId,
+                schoolId: user.tenantId,
+                roleId: user.roleId,
+                roleKey: (user.role as any)?.key || user.roleKey,
+                roleName: user.roleName || (user.role as any)?.name || 'User',
+                linkedStaffId: (user as any).linkedStaffId || null,
+                permissions,
+                twoFactorVerified: true,
+              },
+              challenge.rememberMe,
+            )
+            : null;
+
+        if (minted) {
+          const [committed] = await Promise.all([
+            this.commitFastChallengeSession({
+              challengeId: challenge.id,
+              user,
+              now,
+              tokenRecord: minted.tokenRecord,
+              auditAction: '2FA_RECOVERY_CODE_USED',
+              auditChanges: { remainingRecoveryCodes },
+            }),
+            this.clearFailures(user.id),
+          ]);
+          if (committed) {
+            return {
+              ...this.buildVerifiedAuthResponse(user, minted.tokens, permissions, preloadedSub, now),
+              usedRecoveryCode: true,
+              remainingRecoveryCodes,
+            };
+          }
+        }
+      }
+    }
+
     const challenge = await this.getValidChallenge(challengeToken, 'LOGIN_OTP');
     const [, user] = await Promise.all([
       this.checkLockout(challenge.userId),
@@ -705,13 +1101,7 @@ export class TwoFactorService implements OnModuleInit {
       const nextAttempts = challenge.attempts + 1;
       await Promise.all([
         this.recordFailure(user.id),
-        this.prisma.twoFactorChallenge.update({
-          where: { id: challenge.id },
-          data: {
-            attempts: nextAttempts,
-            lockedUntil: nextAttempts >= MAX_ATTEMPTS ? new Date(Date.now() + LOCKOUT_SECONDS * 1000) : null,
-          },
-        }),
+        this.recordChallengeFailureAttempt(challenge.id, nextAttempts),
       ]);
       throw new DomainError('UNAUTHENTICATED', 'Invalid or already used recovery code');
     }
@@ -724,9 +1114,9 @@ export class TwoFactorService implements OnModuleInit {
       }),
       tenantForSub
         ? this.prisma.subscription.findFirst({
-            where: { tenantId: tenantForSub },
-            orderBy: { createdAt: 'desc' },
-          })
+          where: { tenantId: tenantForSub },
+          orderBy: { createdAt: 'desc' },
+        })
         : Promise.resolve(null),
     ]);
 
@@ -740,6 +1130,72 @@ export class TwoFactorService implements OnModuleInit {
       ...loginPayload,
       usedRecoveryCode: true,
       remainingRecoveryCodes,
+    };
+  }
+
+  private buildVerifiedAuthResponse(
+    user: any,
+    tokens: { accessToken: string; refreshToken: string; expiresIn: number },
+    permissions: string[],
+    sub: any,
+    now: Date,
+  ) {
+    let subscription: any = null;
+    if (user.tenantId) {
+      subscription = sub
+        ? {
+          status: sub.status,
+          trialEndsAt: sub.trialEndsAt ? sub.trialEndsAt.toISOString().slice(0, 10) : null,
+        }
+        : {
+          status: user.tenant?.status || 'TRIAL',
+          trialEndsAt: null,
+        };
+    }
+
+    return {
+      token: tokens.accessToken,
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      expiresIn: tokens.expiresIn,
+      user: {
+        id: user.id,
+        name: user.name,
+        email: user.email,
+        phone: user.phone || null,
+        avatarUrl: user.avatarUrl || null,
+        roleId: user.roleId,
+        roleKey: user.role?.key || user.roleKey,
+        roleName: user.roleName || user.role?.name || 'User',
+        status: user.status,
+        linkedStaffId: user.linkedStaffId || null,
+        linkedStudentIds: Array.isArray(user.linkedStudentIds) ? user.linkedStudentIds : [],
+        twoFactorEnabled: Boolean(user.twoFactorEnabled),
+        twoFactorPolicy: 'OPTIONAL',
+        lastLoginAt: now.toISOString(),
+        createdAt: (user.createdAt instanceof Date ? user.createdAt : new Date(user.createdAt)).toISOString(),
+      },
+      tenant: user.tenant
+        ? {
+          id: user.tenant.id,
+          name: user.tenant.name,
+          slug: user.tenant.slug,
+          logoUrl: user.tenant.logoUrl || null,
+          brandColor: user.tenant.brandColor || '#4F46E5',
+          board: user.tenant.board || 'CBSE',
+          udiseCode: user.tenant.udiseCode || null,
+          address: user.tenant.address || null,
+          phone: user.tenant.phone || null,
+          email: user.tenant.email,
+          timezone: user.tenant.timezone || 'Asia/Kolkata',
+          currency: user.tenant.currency || 'INR',
+          status: user.tenant.status || 'ACTIVE',
+          createdAt: (user.tenant.createdAt instanceof Date ? user.tenant.createdAt : new Date(user.tenant.createdAt)).toISOString(),
+        }
+        : null,
+      permissions,
+      subscription,
+      mustChangePassword: Boolean(user.mustChangePassword),
     };
   }
 
@@ -757,9 +1213,9 @@ export class TwoFactorService implements OnModuleInit {
     const user =
       typeof userOrId === 'string'
         ? await this.prisma.user.findUnique({
-            where: { id: userOrId },
-            include: { role: true, tenant: true },
-          })
+          where: { id: userOrId },
+          include: { role: true, tenant: true },
+        })
         : userOrId;
     if (!user) {
       throw new DomainError('UNAUTHENTICATED', 'User not found');
@@ -791,81 +1247,24 @@ export class TwoFactorService implements OnModuleInit {
         ? Promise.resolve(opts.preloadedSub)
         : user.tenantId
           ? this.prisma.subscription.findFirst({
-              where: { tenantId: user.tenantId },
-              orderBy: { createdAt: 'desc' },
-            })
+            where: { tenantId: user.tenantId },
+            orderBy: { createdAt: 'desc' },
+          })
           : Promise.resolve(null),
       opts?.clearLockoutUserId ? this.clearFailures(opts.clearLockoutUserId) : Promise.resolve(),
       opts?.auditAction
         ? this.writeAuditLog(
-            user.tenantId,
-            user.id,
-            user.name,
-            opts.auditAction,
-            user.id,
-            opts.auditChanges || {},
-          )
+          user.tenantId,
+          user.id,
+          user.name,
+          opts.auditAction,
+          user.id,
+          opts.auditChanges || {},
+        )
         : Promise.resolve(),
     ]);
 
-    let subscription: any = null;
-    if (user.tenantId) {
-      const sub = fetchedSub;
-      subscription = sub
-        ? {
-          status: sub.status,
-          trialEndsAt: sub.trialEndsAt ? sub.trialEndsAt.toISOString().slice(0, 10) : null,
-        }
-        : {
-          status: user.tenant?.status || 'TRIAL',
-          trialEndsAt: null,
-        };
-    }
-
-    return {
-      token: tokens.accessToken,
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-      expiresIn: tokens.expiresIn,
-      user: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        phone: user.phone || null,
-        avatarUrl: user.avatarUrl || null,
-        roleId: user.roleId,
-        roleKey: user.roleKey,
-        roleName: user.roleName || user.role?.name || 'User',
-        status: user.status,
-        linkedStaffId: user.linkedStaffId || null,
-        linkedStudentIds: Array.isArray(user.linkedStudentIds) ? user.linkedStudentIds : [],
-        twoFactorEnabled: Boolean(user.twoFactorEnabled),
-        twoFactorPolicy: 'OPTIONAL',
-        lastLoginAt: now.toISOString(),
-        createdAt: user.createdAt.toISOString(),
-      },
-      tenant: user.tenant
-        ? {
-          id: user.tenant.id,
-          name: user.tenant.name,
-          slug: user.tenant.slug,
-          logoUrl: user.tenant.logoUrl || null,
-          brandColor: user.tenant.brandColor || '#4F46E5',
-          board: user.tenant.board || 'CBSE',
-          udiseCode: user.tenant.udiseCode || null,
-          address: user.tenant.address || null,
-          phone: user.tenant.phone || null,
-          email: user.tenant.email,
-          timezone: user.tenant.timezone || 'Asia/Kolkata',
-          currency: user.tenant.currency || 'INR',
-          status: user.tenant.status || 'ACTIVE',
-          createdAt: user.tenant.createdAt.toISOString(),
-        }
-        : null,
-      permissions,
-      subscription,
-      mustChangePassword: user.mustChangePassword,
-    };
+    return this.buildVerifiedAuthResponse(user, tokens, permissions, fetchedSub, now);
   }
 
   // ----------------------------------------------------

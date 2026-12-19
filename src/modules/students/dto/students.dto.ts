@@ -99,6 +99,14 @@ export const StudentExtendedProfileSchema = z
   .passthrough()
   .optional();
 
+export const StudentInitialDocumentSchema = z.object({
+  name: z.string().min(1),
+  type: z.string().min(1),
+  mimeType: z.string().optional(),
+  fileData: z.string().optional(),
+  sizeBytes: z.coerce.number().int().nonnegative().optional(),
+});
+
 export const StudentCreateSchema = z.object({
   admissionNo: z.string().min(1, 'Admission number is required').optional(),
   rollNo: z.string().optional(),
@@ -124,16 +132,7 @@ export const StudentCreateSchema = z.object({
   }).optional(),
   guardians: z.array(GuardianInputSchema).optional().default([]),
   extendedProfile: StudentExtendedProfileSchema,
-  initialDocuments: z
-    .array(
-      z.object({
-        name: z.string().min(1),
-        type: z.string().min(1),
-        fileData: z.string().optional(),
-        sizeBytes: z.number().optional(),
-      }),
-    )
-    .optional(),
+  initialDocuments: z.array(StudentInitialDocumentSchema).optional(),
   createStudentLogin: z.boolean().optional(),
   createGuardianLogin: z.boolean().optional(),
   autoAssignFees: z.boolean().optional(),
@@ -166,6 +165,7 @@ export const StudentUpdateSchema = z.object({
   }).optional(),
   guardians: z.array(GuardianInputSchema).optional(),
   extendedProfile: StudentExtendedProfileSchema,
+  initialDocuments: z.array(StudentInitialDocumentSchema).optional(),
   createStudentLogin: z.boolean().optional(),
   createGuardianLogin: z.boolean().optional(),
 });

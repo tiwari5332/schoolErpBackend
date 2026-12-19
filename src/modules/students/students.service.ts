@@ -67,7 +67,13 @@ export class StudentsService implements OnModuleInit {
             `SELECT (
               to_regclass('public.saas_student_leaves') IS NOT NULL AND
               to_regclass('public.saas_student_enrollments') IS NOT NULL AND
-              to_regclass('public.saas_student_files') IS NOT NULL
+              to_regclass('public.saas_student_files') IS NOT NULL AND
+              EXISTS (
+                SELECT 1 FROM information_schema.columns
+                WHERE table_schema = current_schema()
+                  AND table_name = 'saas_student_files'
+                  AND column_name = 'content_base64'
+              )
             ) AS ready`,
           ).catch(() => []);
           if (Array.isArray(check) && check[0]?.ready === true) {
@@ -114,22 +120,47 @@ export class StudentsService implements OnModuleInit {
               id VARCHAR(64) PRIMARY KEY,
               tenant_id VARCHAR(64) NOT NULL,
               student_id VARCHAR(64) NOT NULL,
-              type VARCHAR(50) NOT NULL,
               name VARCHAR(255) NOT NULL,
-              url TEXT NOT NULL,
-              size INTEGER NOT NULL DEFAULT 0,
-              mime_type VARCHAR(100),
-              uploaded_by VARCHAR(64),
-              created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+              mime_type VARCHAR(120) NOT NULL,
+              size_bytes INTEGER NOT NULL DEFAULT 0,
+              content_base64 TEXT NOT NULL,
+              uploaded_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
             );
           `),
         ]);
+        await this.prisma.$executeRawUnsafe(`
+          ALTER TABLE saas_student_files
+            ADD COLUMN IF NOT EXISTS mime_type VARCHAR(120) NOT NULL DEFAULT 'application/octet-stream',
+            ADD COLUMN IF NOT EXISTS size_bytes INTEGER NOT NULL DEFAULT 0,
+            ADD COLUMN IF NOT EXISTS content_base64 TEXT NOT NULL DEFAULT '',
+            ADD COLUMN IF NOT EXISTS uploaded_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP;
+        `);
+        await this.prisma.$executeRawUnsafe(`
+          DO $$
+          BEGIN
+            IF EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = current_schema() AND table_name = 'saas_student_files' AND column_name = 'type'
+            ) THEN
+              ALTER TABLE saas_student_files ALTER COLUMN type DROP NOT NULL;
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM information_schema.columns
+              WHERE table_schema = current_schema() AND table_name = 'saas_student_files' AND column_name = 'url'
+            ) THEN
+              ALTER TABLE saas_student_files ALTER COLUMN url DROP NOT NULL;
+            END IF;
+          END $$;
+        `);
         await Promise.all([
           this.prisma.$executeRawUnsafe(`
             CREATE INDEX IF NOT EXISTS idx_saas_student_leaves_tenant_student ON saas_student_leaves(tenant_id, student_id);
           `),
           this.prisma.$executeRawUnsafe(`
             CREATE INDEX IF NOT EXISTS idx_saas_student_enrollments_tenant_student ON saas_student_enrollments(tenant_id, student_id);
+          `),
+          this.prisma.$executeRawUnsafe(`
+            CREATE INDEX IF NOT EXISTS idx_saas_student_files_tenant_student ON saas_student_files(tenant_id, student_id);
           `),
         ]);
         this.tablesEnsured = true;
@@ -277,6 +308,7 @@ export class StudentsService implements OnModuleInit {
     docId: string,
     input: { name: string; type: string; mimeType?: string; sizeBytes?: number; fileData?: string },
   ) {
+    await this.ensureStudentTables();
     const decoded = this.decodeBase64File(
       input.fileData,
       `Document: ${input.name}\nStudent ID: ${studentId}\nUploaded: ${new Date().toISOString()}\n`,
@@ -284,8 +316,8 @@ export class StudentsService implements OnModuleInit {
     const mimeType = input.mimeType || decoded.mimeType || (input.type.includes('/') ? input.type : 'application/pdf');
     const sizeBytes = input.sizeBytes ?? decoded.buffer.length;
 
-    try {
-      if (this.prisma.saasStudentFile?.create) {
+    if (this.prisma.saasStudentFile?.create) {
+      try {
         await this.prisma.saasStudentFile.create({
           data: {
             id: docId,
@@ -297,9 +329,12 @@ export class StudentsService implements OnModuleInit {
             contentBase64: decoded.buffer.toString('base64'),
           },
         });
+      } catch (err: any) {
+        this.logger.error(
+          `Failed to persist student file '${input.name}' (${docId}) for student ${studentId}: ${err?.message || err}`,
+        );
+        throw err;
       }
-    } catch {
-      // safe fallback when mocked
     }
 
     return {
@@ -310,6 +345,155 @@ export class StudentsService implements OnModuleInit {
       hasFile: Boolean(input.fileData),
       url: `/api/students/${studentId}/documents/${docId}`,
       uploadedAt: new Date().toISOString(),
+    };
+  }
+
+  private async saveInitialDocuments(
+    tenantId: string,
+    studentId: string,
+    initialDocuments?: Array<{ name: string; type: string; mimeType?: string; sizeBytes?: number; fileData?: string }>,
+  ) {
+    const docsMeta: any[] = [];
+    if (!Array.isArray(initialDocuments) || initialDocuments.length === 0) {
+      return docsMeta;
+    }
+    for (const docInput of initialDocuments) {
+      const docId = await this.idGen.nextId('DOC', tenantId);
+      const saved = await this.saveStudentDocumentInternal(tenantId, studentId, docId, docInput);
+      docsMeta.push(saved);
+    }
+    return docsMeta;
+  }
+
+  private async provisionStudentAndGuardianLogins(
+    tenantId: string,
+    opts: {
+      studentId: string;
+      studentName: string;
+      admissionNo: string;
+      studentEmail: string | null;
+      guardiansRaw: any[];
+      extendedProfile?: Record<string, any> | null;
+      createGuardianLogin?: boolean;
+      createStudentLogin?: boolean;
+      defaultGuardianOnValidEmail: boolean;
+      schoolName?: string | null;
+      schoolSlug?: string | null;
+    },
+  ) {
+    const guardians = this.resolveGuardianLoginCandidates(opts.guardiansRaw, opts.extendedProfile);
+    const warnings: string[] = [];
+    let guardianAccountCreated = false;
+    let guardianEmailSent = false;
+    let studentAccountCreated = false;
+    const portalEmailedSet = new Set<string>();
+
+    const tasks: Array<{ role: 'PARENT' | 'STUDENT'; email: string; promise: Promise<any> }> = [];
+    const seenPortalEmails = new Set<string>();
+    let guardianEmailCandidates = 0;
+
+    for (const g of guardians) {
+      const hasValidEmail = Boolean(g?.email && String(g.email).includes('@'));
+      if (hasValidEmail) guardianEmailCandidates++;
+      const shouldCreateGuardian =
+        hasValidEmail &&
+        (g?.createLogin === true ||
+          opts.createGuardianLogin === true ||
+          (opts.defaultGuardianOnValidEmail && opts.createGuardianLogin !== false && g?.createLogin !== false));
+      if (shouldCreateGuardian) {
+        const cleanAddr = String(g.email).trim().toLowerCase();
+        if (!seenPortalEmails.has(cleanAddr)) {
+          seenPortalEmails.add(cleanAddr);
+          tasks.push({
+            role: 'PARENT',
+            email: cleanAddr,
+            promise: this.provisionPortalAccount(tenantId, {
+              studentId: opts.studentId,
+              studentName: opts.studentName,
+              admissionNo: opts.admissionNo,
+              email: cleanAddr,
+              name: g.name || 'Parent / Guardian',
+              phone: g.phone,
+              rolePreference: 'PARENT',
+              schoolName: opts.schoolName || undefined,
+              schoolSlug: opts.schoolSlug || undefined,
+            }),
+          });
+        }
+      }
+    }
+
+    const guardianLoginExplicitlyRequested =
+      opts.createGuardianLogin === true || guardians.some((g: any) => g?.createLogin === true);
+    if (guardianLoginExplicitlyRequested && guardianEmailCandidates === 0) {
+      warnings.push('Guardian portal login requested, but no valid guardian email address was provided.');
+    }
+
+    if (opts.createStudentLogin) {
+      if (opts.studentEmail && opts.studentEmail.includes('@')) {
+        const cleanStudentEmail = opts.studentEmail.trim().toLowerCase();
+        tasks.push({
+          role: 'STUDENT',
+          email: cleanStudentEmail,
+          promise: this.provisionPortalAccount(tenantId, {
+            studentId: opts.studentId,
+            studentName: opts.studentName,
+            admissionNo: opts.admissionNo,
+            email: cleanStudentEmail,
+            name: opts.studentName,
+            rolePreference: 'STUDENT',
+            schoolName: opts.schoolName || undefined,
+            schoolSlug: opts.schoolSlug || undefined,
+          }),
+        });
+      } else {
+        warnings.push('Student portal login requested, but no valid student email address was provided.');
+      }
+    }
+
+    if (tasks.length > 0) {
+      const settled = await Promise.allSettled(tasks.map((t) => t.promise));
+      settled.forEach((res, idx) => {
+        const task = tasks[idx];
+        if (res.status === 'fulfilled' && res.value) {
+          const val = res.value;
+          if (task.role === 'PARENT') {
+            if (val.created) guardianAccountCreated = true;
+            if (val.emailSent) {
+              guardianEmailSent = true;
+              portalEmailedSet.add(String(val.email || task.email).toLowerCase());
+            } else {
+              warnings.push(
+                `Guardian portal account ${val.created ? 'created' : 'linked'} for ${task.email}, but credentials email was not delivered (check SMTP settings).`,
+              );
+            }
+          } else {
+            if (val.created) studentAccountCreated = true;
+            if (val.emailSent) {
+              portalEmailedSet.add(String(val.email || task.email).toLowerCase());
+            } else {
+              warnings.push(
+                `Student portal account ${val.created ? 'created' : 'linked'} for ${task.email}, but credentials email was not delivered (check SMTP settings).`,
+              );
+            }
+          }
+        } else {
+          warnings.push(
+            `Failed to provision ${task.role === 'PARENT' ? 'guardian' : 'student'} portal account for ${task.email}.`,
+          );
+        }
+      });
+    }
+
+    return {
+      guardians,
+      portalEmailedSet,
+      portalProvisioning: {
+        guardianAccountCreated,
+        guardianEmailSent,
+        studentAccountCreated,
+        warnings,
+      },
     };
   }
 
@@ -700,14 +884,7 @@ export class StudentsService implements OnModuleInit {
     const resolvedPhoto = dto.photoUrl || dto.photoFileId || null;
 
     // Upload initial step-5 KYC documents if provided
-    const initialDocsMeta: any[] = [];
-    if (Array.isArray(dto.initialDocuments) && dto.initialDocuments.length > 0) {
-      for (const docInput of dto.initialDocuments) {
-        const docId = await this.idGen.nextId('DOC', tenantId);
-        const saved = await this.saveStudentDocumentInternal(tenantId, studentId, docId, docInput);
-        initialDocsMeta.push(saved);
-      }
-    }
+    const initialDocsMeta = await this.saveInitialDocuments(tenantId, studentId, dto.initialDocuments);
 
     const student = await this.prisma.saasStudent.create({
       data: {
@@ -765,60 +942,19 @@ export class StudentsService implements OnModuleInit {
       Promise.resolve(null));
 
     // 5. Parent / Student portal account provisioning (defaults ON when valid email is present unless explicitly disabled)
-    const guardians = this.resolveGuardianLoginCandidates(
-      Array.isArray(student.guardians) ? (student.guardians as any[]) : [],
-      dto.extendedProfile as any,
-    );
-    const loginPromises: Promise<any>[] = [];
-    const seenPortalEmails = new Set<string>();
-    for (const g of guardians) {
-      const hasValidEmail = Boolean(g?.email && String(g.email).includes('@'));
-      const shouldCreateGuardian =
-        hasValidEmail &&
-        (g?.createLogin === true ||
-          dto.createGuardianLogin === true ||
-          (dto.createGuardianLogin !== false && g?.createLogin !== false));
-      if (shouldCreateGuardian) {
-        const cleanAddr = String(g.email).trim().toLowerCase();
-        if (!seenPortalEmails.has(cleanAddr)) {
-          seenPortalEmails.add(cleanAddr);
-          loginPromises.push(
-            this.provisionPortalAccount(tenantId, {
-              studentId,
-              studentName: fullName,
-              admissionNo,
-              email: cleanAddr,
-              name: g.name || 'Parent / Guardian',
-              phone: g.phone,
-              rolePreference: 'PARENT',
-              schoolName: tenant?.name,
-              schoolSlug: tenant?.slug,
-            }),
-          );
-        }
-      }
-    }
-    if (dto.createStudentLogin && cleanEmail) {
-      loginPromises.push(
-        this.provisionPortalAccount(tenantId, {
-          studentId,
-          studentName: fullName,
-          admissionNo,
-          email: cleanEmail,
-          name: fullName,
-          rolePreference: 'STUDENT',
-          schoolName: tenant?.name,
-          schoolSlug: tenant?.slug,
-        }),
-      );
-    }
-    const provisionedResults = loginPromises.length > 0 ? await Promise.allSettled(loginPromises) : [];
-    const portalEmailedSet = new Set<string>();
-    for (const r of provisionedResults) {
-      if (r.status === 'fulfilled' && r.value?.email && r.value?.emailSent) {
-        portalEmailedSet.add(String(r.value.email).toLowerCase());
-      }
-    }
+    const { guardians, portalEmailedSet, portalProvisioning } = await this.provisionStudentAndGuardianLogins(tenantId, {
+      studentId,
+      studentName: fullName,
+      admissionNo,
+      studentEmail: cleanEmail,
+      guardiansRaw: Array.isArray(student.guardians) ? (student.guardians as any[]) : [],
+      extendedProfile: dto.extendedProfile as any,
+      createGuardianLogin: dto.createGuardianLogin,
+      createStudentLogin: dto.createStudentLogin,
+      defaultGuardianOnValidEmail: true,
+      schoolName: tenant?.name,
+      schoolSlug: tenant?.slug,
+    });
 
     if (this.mailService) {
       const emails = Array.from(
@@ -846,7 +982,10 @@ export class StudentsService implements OnModuleInit {
     }
 
     const formatted = this.formatStudent({ ...student, feeDue: assignedFeeTotal > 0 ? assignedFeeTotal : student.feeDue });
-    return formatted;
+    return {
+      ...formatted,
+      portalProvisioning,
+    };
   }
 
   async getStudentById(tenantId: string, studentId: string) {
@@ -1100,6 +1239,12 @@ export class StudentsService implements OnModuleInit {
       }
     }
 
+    if (Array.isArray(dto.initialDocuments) && dto.initialDocuments.length > 0) {
+      const existingDocs = Array.isArray(existing.documents) ? existing.documents : [];
+      const addedDocs = await this.saveInitialDocuments(tenantId, studentId, dto.initialDocuments);
+      updateData.documents = [...existingDocs, ...addedDocs];
+    }
+
     const updated = await this.prisma.saasStudent.update({
       where: { id: studentId },
       data: updateData,
@@ -1119,6 +1264,13 @@ export class StudentsService implements OnModuleInit {
       });
     }
 
+    let portalProvisioning = {
+      guardianAccountCreated: false,
+      guardianEmailSent: false,
+      studentAccountCreated: false,
+      warnings: [] as string[],
+    };
+
     if (
       dto.createGuardianLogin === true ||
       dto.createStudentLogin === true ||
@@ -1128,54 +1280,26 @@ export class StudentsService implements OnModuleInit {
         where: { id: tenantId },
         select: { name: true, slug: true },
       }) ?? Promise.resolve(null));
-      const guardians = this.resolveGuardianLoginCandidates(
-        Array.isArray(updated.guardians) ? (updated.guardians as any[]) : [],
-        updated.extendedProfile as any,
-      );
-      const loginPromises: Promise<any>[] = [];
-      const seenPortalEmails = new Set<string>();
-      for (const g of guardians) {
-        const hasValidEmail = Boolean(g?.email && String(g.email).includes('@'));
-        if (hasValidEmail && (g?.createLogin === true || (dto.createGuardianLogin === true && g?.createLogin !== false))) {
-          const cleanAddr = String(g.email).trim().toLowerCase();
-          if (!seenPortalEmails.has(cleanAddr)) {
-            seenPortalEmails.add(cleanAddr);
-            loginPromises.push(
-              this.provisionPortalAccount(tenantId, {
-                studentId,
-                studentName: updated.fullName,
-                admissionNo: updated.admissionNo,
-                email: cleanAddr,
-                name: g.name || 'Parent / Guardian',
-                phone: g.phone,
-                rolePreference: 'PARENT',
-                schoolName: tenant?.name,
-                schoolSlug: tenant?.slug,
-              }),
-            );
-          }
-        }
-      }
-      if (dto.createStudentLogin && updated.email) {
-        loginPromises.push(
-          this.provisionPortalAccount(tenantId, {
-            studentId,
-            studentName: updated.fullName,
-            admissionNo: updated.admissionNo,
-            email: updated.email,
-            name: updated.fullName,
-            rolePreference: 'STUDENT',
-            schoolName: tenant?.name,
-            schoolSlug: tenant?.slug,
-          }),
-        );
-      }
-      if (loginPromises.length > 0) {
-        await Promise.allSettled(loginPromises);
-      }
+      const provisioned = await this.provisionStudentAndGuardianLogins(tenantId, {
+        studentId,
+        studentName: updated.fullName,
+        admissionNo: updated.admissionNo,
+        studentEmail: updated.email || null,
+        guardiansRaw: Array.isArray(updated.guardians) ? (updated.guardians as any[]) : [],
+        extendedProfile: updated.extendedProfile as any,
+        createGuardianLogin: dto.createGuardianLogin,
+        createStudentLogin: dto.createStudentLogin,
+        defaultGuardianOnValidEmail: false,
+        schoolName: tenant?.name,
+        schoolSlug: tenant?.slug,
+      });
+      portalProvisioning = provisioned.portalProvisioning;
     }
 
-    return this.formatStudent(updated);
+    return {
+      ...this.formatStudent(updated),
+      portalProvisioning,
+    };
   }
 
   async updateStatus(tenantId: string, studentId: string, dto: StudentStatusDto) {
@@ -1362,6 +1486,16 @@ export class StudentsService implements OnModuleInit {
   }
 
   async createStudentIncident(tenantId: string, studentId: string, reportedBy: string, body: any) {
+    assertTenantId(tenantId);
+    if (this.prisma.saasStudent?.findFirst) {
+      const student = await this.prisma.saasStudent.findFirst({
+        where: { id: studentId, tenantId },
+        select: { id: true },
+      });
+      if (!student) {
+        throw new DomainError('NOT_FOUND', 'Student not found');
+      }
+    }
     await this.ensureIncidentsTable();
     const id = await this.idGen.nextId('INC', tenantId);
     const type = body.type === 'Demerit' ? 'Demerit' : 'Merit';
@@ -1387,6 +1521,16 @@ export class StudentsService implements OnModuleInit {
   }
 
   async deleteStudentIncident(tenantId: string, studentId: string, incidentId: string) {
+    assertTenantId(tenantId);
+    if (this.prisma.saasStudent?.findFirst) {
+      const student = await this.prisma.saasStudent.findFirst({
+        where: { id: studentId, tenantId },
+        select: { id: true },
+      });
+      if (!student) {
+        throw new DomainError('NOT_FOUND', 'Student not found');
+      }
+    }
     await this.ensureIncidentsTable();
     await this.prisma.$executeRawUnsafe(
       `DELETE FROM saas_student_incidents WHERE id = $1 AND student_id = $2 AND tenant_id = $3`,
@@ -1398,9 +1542,14 @@ export class StudentsService implements OnModuleInit {
   }
 
   async promoteStudents(tenantId: string, dto: StudentPromoteDto) {
+    assertTenantId(tenantId);
     let succeeded = 0;
     let failed = 0;
     const errors: any[] = [];
+    let carriedForwardStudents = 0;
+    let carriedForwardTotal = 0;
+    let priorDuesExcludedStudents = 0;
+    let priorDuesExcludedTotal = 0;
 
     const isGraduateAction =
       dto.action === 'GRADUATE' ||
@@ -1410,6 +1559,121 @@ export class StudentsService implements OnModuleInit {
     const targetSession = await this.resolveCurrentSession(tenantId, dto.toSessionId);
     const resolvedToSessionId = targetSession?.id || dto.toSessionId;
     const resolvedToSessionName = targetSession?.name || dto.toSessionId;
+
+    const openLinesByStudent = new Map<string, any[]>();
+    if (dto.carryForwardDues !== undefined && typeof this.prisma.saasStudentFeeLine?.findMany === 'function') {
+      const feeLines = await this.prisma.saasStudentFeeLine
+        .findMany({
+          where: {
+            tenantId,
+            studentId: dto.studentIds.length === 1 ? dto.studentIds[0] : ({ in: dto.studentIds } as any),
+            balance: { gt: 0 },
+          },
+        })
+        .catch(() => []);
+      for (const line of feeLines || []) {
+        if (line?.tenantId && line.tenantId !== tenantId) continue;
+        if (!dto.studentIds.includes(line?.studentId)) continue;
+        if (Number(line?.balance || 0) <= 0) continue;
+        const arr = openLinesByStudent.get(line.studentId) || [];
+        arr.push(line);
+        openLinesByStudent.set(line.studentId, arr);
+      }
+    }
+
+    const resolvePromotionDuePatch = async (student: any, graduateMode: boolean): Promise<Record<string, any>> => {
+      if (dto.carryForwardDues === undefined) return {};
+      const studentOpenLines = openLinesByStudent.get(student.id) || [];
+      const openLinesBalance = studentOpenLines.reduce((sum, l) => sum + Number(l.balance || 0), 0);
+      const effectiveDue = openLinesBalance > 0 ? openLinesBalance : Math.max(0, Number(student.feeDue || 0));
+      const currentExt =
+        student.extendedProfile && typeof student.extendedProfile === 'object'
+          ? (student.extendedProfile as Record<string, any>)
+          : {};
+      const nowIso = new Date().toISOString();
+
+      if (dto.carryForwardDues === true) {
+        if (effectiveDue <= 0) return {};
+        carriedForwardStudents++;
+        carriedForwardTotal += effectiveDue;
+
+        const linkedLineIds = studentOpenLines.map((l) => l.id);
+        if (studentOpenLines.length === 0 && typeof this.prisma.saasStudentFeeLine?.create === 'function') {
+          const lineId = await this.idGen.nextId('FLN', tenantId);
+          await this.prisma.saasStudentFeeLine.create({
+            data: {
+              id: lineId,
+              tenantId,
+              studentId: student.id,
+              structureId: null,
+              categoryName: 'Carried Forward Dues',
+              period: resolvedToSessionName,
+              dueDate: nowIso.split('T')[0],
+              amount: effectiveDue,
+              concession: 0,
+              lateFee: 0,
+              paid: 0,
+              balance: effectiveDue,
+              status: 'PENDING',
+            },
+          });
+          linkedLineIds.push(lineId);
+        }
+
+        return {
+          feeDue: effectiveDue,
+          extendedProfile: {
+            ...currentExt,
+            carriedForwardDues: {
+              fromSessionId: student.sessionId || dto.fromSessionId || null,
+              toSessionId: resolvedToSessionId,
+              toSessionName: resolvedToSessionName,
+              amount: effectiveDue,
+              lineIds: linkedLineIds,
+              carriedAt: nowIso,
+            },
+          },
+        };
+      }
+
+      if (!graduateMode && (effectiveDue > 0 || studentOpenLines.length > 0)) {
+        priorDuesExcludedStudents++;
+        priorDuesExcludedTotal += effectiveDue;
+        if (studentOpenLines.length > 0) {
+          if (typeof (this.prisma.saasStudentFeeLine as any).updateMany === 'function') {
+            await (this.prisma.saasStudentFeeLine as any).updateMany({
+              where: { tenantId, studentId: student.id, balance: { gt: 0 } },
+              data: { status: 'PRIOR_SESSION', balance: 0 },
+            });
+          } else if (typeof (this.prisma.saasStudentFeeLine as any).update === 'function') {
+            await Promise.all(
+              studentOpenLines.map((line) =>
+                (this.prisma.saasStudentFeeLine as any).update({
+                  where: { id: line.id },
+                  data: { status: 'PRIOR_SESSION', balance: 0 },
+                }),
+              ),
+            );
+          }
+        }
+        return {
+          feeDue: 0,
+          extendedProfile: {
+            ...currentExt,
+            priorSessionDues: {
+              fromSessionId: student.sessionId || dto.fromSessionId || null,
+              toSessionId: resolvedToSessionId,
+              toSessionName: resolvedToSessionName,
+              excludedAmount: effectiveDue,
+              lineIds: studentOpenLines.map((l) => l.id),
+              excludedAt: nowIso,
+            },
+          },
+        };
+      }
+
+      return {};
+    };
 
     const targetClass = !isGraduateAction
       ? await this.prisma.schoolClass.findFirst({
@@ -1439,12 +1703,14 @@ export class StudentsService implements OnModuleInit {
         }
 
         if (isGraduateAction) {
+          const duePatch = await resolvePromotionDuePatch(student, true);
           await this.prisma.saasStudent.update({
             where: { id: studentId },
             data: {
               status: 'ALUMNI',
               isPromoted: true,
               sessionId: resolvedToSessionId,
+              ...duePatch,
             },
           });
           await this.upsertEnrollmentRecord(tenantId, {
@@ -1464,11 +1730,13 @@ export class StudentsService implements OnModuleInit {
         }
 
         if (dto.action === 'RETAIN') {
+          const duePatch = await resolvePromotionDuePatch(student, false);
           await this.prisma.saasStudent.update({
             where: { id: studentId },
             data: {
               sessionId: resolvedToSessionId,
               isPromoted: false,
+              ...duePatch,
             },
           });
           await this.upsertEnrollmentRecord(tenantId, {
@@ -1533,6 +1801,7 @@ export class StudentsService implements OnModuleInit {
             });
           }
 
+          const duePatch = await resolvePromotionDuePatch(student, false);
           await this.prisma.saasStudent.update({
             where: { id: studentId },
             data: {
@@ -1543,6 +1812,7 @@ export class StudentsService implements OnModuleInit {
               sessionId: resolvedToSessionId,
               isPromoted: true,
               rollNo: nextRollNo,
+              ...duePatch,
             },
           });
 
@@ -1570,6 +1840,15 @@ export class StudentsService implements OnModuleInit {
       succeeded,
       failed,
       errors,
+      ...(dto.carryForwardDues !== undefined
+        ? {
+            carryForwardDues: dto.carryForwardDues,
+            carriedForwardStudents,
+            carriedForwardTotal,
+            priorDuesExcludedStudents,
+            priorDuesExcludedTotal,
+          }
+        : {}),
     };
   }
 

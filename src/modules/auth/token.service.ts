@@ -57,7 +57,20 @@ export class TokenService {
     );
   }
 
-  async createTokenPair(user: TokenUserContext, rememberMe = false): Promise<GeneratedTokens> {
+  /**
+   * Synchronously mints an access JWT + refresh token record without touching the DB.
+   * Used both by createTokenPair() and AuthService's single-round-trip login commit.
+   */
+  mintTokenPair(user: TokenUserContext, rememberMe = false): {
+    tokens: GeneratedTokens;
+    tokenRecord: {
+      id: string;
+      userId: string;
+      tokenHash: string;
+      familyId: string;
+      expiresAt: Date;
+    };
+  } {
     const accessToken = this.generateAccessToken(user);
     const rawRefreshToken = crypto.randomBytes(32).toString('hex');
     const tokenHash = this.hashToken(rawRefreshToken);
@@ -67,14 +80,29 @@ export class TokenService {
     const expiresInDays = rememberMe ? 30 : 7;
     const expiresAt = new Date(Date.now() + expiresInDays * 24 * 60 * 60 * 1000);
 
+    return {
+      tokens: {
+        accessToken,
+        refreshToken: rawRefreshToken,
+        expiresIn: 900, // 15 min in seconds
+      },
+      tokenRecord: {
+        id: tokenId,
+        userId: user.id,
+        tokenHash,
+        familyId,
+        expiresAt,
+      },
+    };
+  }
+
+  async createTokenPair(user: TokenUserContext, rememberMe = false): Promise<GeneratedTokens> {
+    const { tokens, tokenRecord } = this.mintTokenPair(user, rememberMe);
+
     try {
       await this.prisma.refreshToken.create({
         data: {
-          id: tokenId,
-          userId: user.id,
-          tokenHash,
-          familyId,
-          expiresAt,
+          ...tokenRecord,
           isRevoked: false,
         },
       });
@@ -82,11 +110,7 @@ export class TokenService {
       this.logger.warn(`Failed to store refresh token in DB: ${err.message}`);
     }
 
-    return {
-      accessToken,
-      refreshToken: rawRefreshToken,
-      expiresIn: 900, // 15 min in seconds
-    };
+    return tokens;
   }
 
   async rotateRefreshToken(rawRefreshToken: string): Promise<GeneratedTokens> {
